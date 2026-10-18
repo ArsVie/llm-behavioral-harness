@@ -7,6 +7,8 @@ a day's first card is always the full one. The stream stays append-only.
 
 from __future__ import annotations
 
+import json
+
 from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness.assembler import (
     AFFECTIVE_HEADER,
@@ -321,3 +323,29 @@ def test_an_update_row_from_an_earlier_build_still_applies():
     assert rendered.startswith(STATE_UPDATE_LEAD)
     legacy = "STATE UPDATE — only what changed:" + rendered[len(STATE_UPDATE_LEAD):]
     assert apply_state_update(CARD, legacy) == changed
+
+
+def test_every_card_row_is_logged_with_its_shape(tmp_path):
+    """The audit reads these events: neither shape nor first-of-day can be
+    recovered from the row text, because a section update that would not be
+    smaller is written as the full body (2026-10-17 finding: the four days the
+    audit flagged were exactly that branch, no restart involved)."""
+    store, session = _session(tmp_path)
+    snapshot = _snapshot()
+    session._ensure_state_card(snapshot, "Current bearing: calm.", 0, 10.0)
+    session._ensure_state_card(snapshot, "Current bearing: bright.", 0, 11.0)
+    # An unchanged card writes no row, so it must log no event either.
+    session._ensure_state_card(snapshot, "Current bearing: bright.", 0, 12.0)
+    events = [json.loads(r["detail"]) for r in store.events_since(0)
+              if r["event"] == "state_card"]
+    assert len(events) == 2, "one event per row written"
+    assert events[0]["first_of_day"] is True and events[0]["shape"] == "full"
+    assert events[0]["day"] == 0 and events[0]["chars"] > 0
+    assert events[1]["first_of_day"] is False and events[1]["shape"] == "update"
+
+    # A new day opens with the full body again, and says so.
+    session._ensure_state_card(snapshot, "Current bearing: bright.", 1, 25.0)
+    last = [json.loads(r["detail"]) for r in store.events_since(0)
+            if r["event"] == "state_card"][-1]
+    assert last == {"chars": last["chars"], "day": 1,
+                    "first_of_day": True, "shape": "full"}

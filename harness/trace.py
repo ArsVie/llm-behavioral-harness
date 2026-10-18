@@ -619,23 +619,48 @@ def _check_stream(ctx: Ctx) -> list[Finding]:
             [f"#{r['id']} t={float(r['t_h']):.2f} "
              f"{len(str(r['content'] or ''))} chars" for r in cards[:6]],
         ))
-    # A day's first card is the FULL one and the day keeps exactly one: a
-    # second full card for the same day is a re-send (a restart that lost the
-    # memo read an already-carded day as the day's first), and it reads to the
-    # user as a duplicated first card.
-    full_per_day: dict[int, list[dict]] = {}
-    for r in stream:
-        if r["role"] == "system" and str(r["content"] or "").startswith(_CARD_HEADER):
-            full_per_day.setdefault(int(r["day"] or 0), []).append(r)
-    resent = {day: rows for day, rows in full_per_day.items() if len(rows) > 1}
-    if resent:
+    # A day's first card is the FULL one, and the day's first card is the only
+    # one the memo allows. A second full-SHAPED card is NOT by itself a defect:
+    # the writer falls back to the full body when a section update would not be
+    # smaller (verified against the 2026-10-13 run — all four flagged days are
+    # that branch, none sits near a restart). So when the writer logged its
+    # cards, count first-of-day writes: two in one day is the memo-loss re-send.
+    # Runs from before those events existed are read by shape, and only a
+    # byte-identical second full card counts — a memo loss with a moved-on state
+    # is indistinguishable from the by-design full body in text.
+    card_writes = [r for r in rows(ctx.conn, "state_events")
+                   if str(r["event"]) == "state_card"]
+    day_firsts: dict[int, list] = {}
+    for r in card_writes:
+        detail = _loads(r["detail"]) or {}
+        if detail.get("first_of_day"):
+            day_firsts.setdefault(int(detail.get("day", 0)), []).append(r)
+    if card_writes:
+        resent_days = {day: writes for day, writes in day_firsts.items()
+                       if len(writes) > 1}
+        why = ("a first-of-day card was written twice — a restart read an "
+               "already-carded day as its first and re-sent it")
+    else:
+        by_day: dict[int, list] = {}
+        for r in stream:
+            if r["role"] == "system" and str(r["content"] or "").startswith(_CARD_HEADER):
+                by_day.setdefault(int(r["day"] or 0), []).append(r)
+        resent_days = {}
+        for day, rs in by_day.items():
+            texts = [str(x["content"] or "") for x in rs]
+            if len(rs) > 1 and len(set(texts)) < len(texts):
+                resent_days[day] = rs
+        why = ("a day holds a repeated FULL card (no card events to read: this "
+               "run predates them), so a mid-day re-send is only certain where "
+               "the card repeats byte for byte")
+    if resent_days:
         found.append(Finding(
             WARN, "day-card-resent",
-            f"{len(resent)} day(s) carry more than one FULL card — a mid-day "
-            "re-send reads as a duplicated first card",
-            [f"day {day}: " + ", ".join(f"#{r['id']} t={float(r['t_h']):.2f}"
-                                        for r in rows)
-             for day, rows in sorted(resent.items())[:4]],
+            f"{len(resent_days)} day(s) wrote a first-of-day card more than once — "
+            f"{why}",
+            [f"day {day}: " + ", ".join(
+                f"#{r['id']} t={float(r['t_h']):.2f}" for r in rs)
+             for day, rs in sorted(resent_days.items())[:4]],
         ))
     convo = [r for r in stream if r["role"] in ("user", "assistant")]
     unanswered = [

@@ -1723,7 +1723,28 @@ class Session(NegotiationMixin):
         else:
             row = render_state_update(self._card_full, text)
         self._persist_row("system", row, t_h, day)
+        self._log_card_write(day, t_h, row, first_of_day)
         self._remember_card(text, day)
+
+    def _log_card_write(self, day: int, t_h: float, row: str,
+                        first_of_day: bool) -> None:
+        """Record the card row the writer just put in the stream.
+
+        The audit cannot tell a memo-loss re-send from a full-bodied row written
+        on purpose — ``render_state_update`` returns the full card when a
+        section update would not be smaller — so it reads these events instead:
+        two ``first_of_day`` writes in one day are the re-send, anything else is
+        the writer working as designed (finding 2026-10-17: the four flagged
+        days of the 2026-10-13 run are all the second kind).
+        """
+        try:
+            self.store.log_event(day, t_h, "state_card", json.dumps(
+                {"chars": len(row), "day": day,
+                 "first_of_day": bool(first_of_day),
+                 "shape": "update" if is_state_update(row) else "full"},
+                sort_keys=True))
+        except AttributeError:  # minimal stores (tests/fakes) keep working
+            pass
 
     def _remember_card(self, text: str, day: int) -> None:
         self._card_full = text

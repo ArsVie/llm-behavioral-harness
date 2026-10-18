@@ -325,6 +325,64 @@ def test_a_second_full_card_on_one_day_is_a_re_send(tmp_path):
     assert "day-card-resent" not in _codes(path)
 
 
+def test_full_bodied_second_cards_are_read_from_the_writer_events(tmp_path):
+    """A second full-SHAPED card is not a defect by itself: the writer writes the
+    full body when a section update would not be smaller. With the writer's own
+    events the check counts FIRST-OF-DAY writes, and only a second one is the
+    memo-loss re-send (2026-10-17: all four days flagged in the 2026-10-13 run
+    were the by-design branch)."""
+    # Two full-bodied cards, one first-of-day write each: by design, no finding.
+    conn, path = _db(tmp_path, "by_design.db")
+    conn.executemany(
+        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
+        [(1, "system", "AFFECTIVE BEARING:\nbright", 24.2, 1),
+         (2, "system", "AFFECTIVE BEARING:\nbright, lively", 26.1, 1)],
+    )
+    conn.executemany(
+        "insert into state_events (id,day,t_h,event,detail) values (?,?,?,?,?)",
+        [(1, 1, 24.2, "state_card",
+          json.dumps({"chars": 20, "day": 1, "first_of_day": True, "shape": "full"})),
+         (2, 1, 26.1, "state_card",
+          json.dumps({"chars": 28, "day": 1, "first_of_day": False, "shape": "full"}))],
+    )
+    conn.commit()
+    conn.close()
+    assert "day-card-resent" not in _codes(path)
+
+    # Two first-of-day writes in one day: the memo lost the day. Finding.
+    conn, path = _db(tmp_path, "memo_lost.db")
+    conn.executemany(
+        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
+        [(1, "system", "AFFECTIVE BEARING:\nbright", 24.2, 1),
+         (2, "system", "AFFECTIVE BEARING:\nbright, lively", 26.1, 1)],
+    )
+    conn.executemany(
+        "insert into state_events (id,day,t_h,event,detail) values (?,?,?,?,?)",
+        [(1, 1, 24.2, "state_card",
+          json.dumps({"chars": 20, "day": 1, "first_of_day": True, "shape": "full"})),
+         (2, 1, 26.1, "state_card",
+          json.dumps({"chars": 28, "day": 1, "first_of_day": True, "shape": "full"}))],
+    )
+    conn.commit()
+    conn.close()
+    finding = _codes(path)["day-card-resent"]
+    assert finding.severity == trace.WARN
+    assert "first-of-day" in finding.message
+    assert "day 1" in finding.detail[0]
+
+    # No events to read (an older run) and the second card is not a repeat
+    # byte for byte: indistinguishable from the by-design body, so quiet.
+    conn, path = _db(tmp_path, "old_run.db")
+    conn.executemany(
+        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
+        [(1, "system", "AFFECTIVE BEARING:\nbright", 24.2, 1),
+         (2, "system", "AFFECTIVE BEARING:\nbright, lively", 26.1, 1)],
+    )
+    conn.commit()
+    conn.close()
+    assert "day-card-resent" not in _codes(path)
+
+
 def test_a_system_message_between_turns_hides_nothing(tmp_path):
     conn, path = _db(tmp_path)
     conn.executemany(
