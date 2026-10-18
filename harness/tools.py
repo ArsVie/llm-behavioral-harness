@@ -28,12 +28,15 @@ TOOL_SCHEMAS: list[dict] = [
         "description": (
             "Your call on the event in the pop-up block above. The block "
             "carries the context (Event, State, Time, Phase, ...); do NOT "
-            "echo it back. Phase inform: the event is coming up; mention it "
-            "naturally in message and give no verdict. Otherwise fill ONLY "
-            "the verdict. Skippable no means the event is a commitment: go. "
-            "The pop-up is the whole of this tool's job: with none in front "
-            "of you, an upcoming event is not yours to announce and there is "
-            "no verdict to fill in."
+            "echo it back. Phase inform: the event is coming up and he does "
+            "not need to hear about it — you can just not warn him if he is "
+            "not here or it is not relevant. Send message with a short, "
+            "natural line only when there is a reason to; an empty message "
+            "means you say nothing, and that is a fine answer. Otherwise "
+            "fill ONLY the verdict. Skippable no means the event is a "
+            "commitment: go. The pop-up is the whole of this tool's job: "
+            "with none in front of you, an upcoming event is not yours to "
+            "announce and there is no verdict to fill in."
         ),
         "parameters": {
             "type": "object",
@@ -56,7 +59,8 @@ TOOL_SCHEMAS: list[dict] = [
                 "message": {
                     "type": "string",
                     "description": "Only with Phase inform: your natural "
-                                   "one-line mention of the upcoming event.",
+                                   "one-line mention of the upcoming event, "
+                                   "or empty to say nothing.",
                 },
             },
             "required": [],
@@ -296,7 +300,7 @@ def render_popup(popup_kind: str, inputs: dict) -> str:
             f"{{Event: {event}, State: {state}, Time: {time}}}",
             # Inform legs ask for the mention, decide legs for the verdict.
             (
-                '{Message: ""}'
+                '{Message: "" — optional, empty means you say nothing}'
                 if inputs.get("phase") == "inform"
                 else '{Initiate:{yes,no,defer}, Reason: ""}'
             ),
@@ -497,11 +501,16 @@ def _inform_verdict(obj: dict) -> dict:
     Only ``message`` is her words. ``reason`` is the decision's own audit
     field and never becomes a mention (VERBATIM "Decision reason and delay";
     live 2026-10-02 sent "missed the window; not going to start it now").
+
+    The ``message`` key is kept ONLY when the model sent one — an explicit
+    ``""`` is the licensed "nothing worth saying" verdict (owner ruling
+    2026-10-17), while a payload with no message key at all stays a parse
+    failure so an off-shape answer is still visible.
     """
+    verdict: dict = {}
     message = obj.get("message")
-    if not isinstance(message, str):
-        message = ""
-    verdict: dict = {"message": message}
+    if isinstance(message, str):
+        verdict["message"] = message
     if isinstance(obj.get("reason"), str):
         verdict["reason"] = obj["reason"]
     return verdict
@@ -602,12 +611,13 @@ def _reply_verdict(obj: dict) -> dict:
 def _valid_verdict(
     popup_kind: str, verdict: dict, phase: str | None = None,
 ) -> bool:
-    """True when the deciding flag is a real bool; an inform verdict needs a
-    non-empty mention (a silent inform is a protocol failure)."""
+    """True when the deciding flag is a real bool. An inform verdict is valid
+    as soon as it is message-shaped: an EMPTY mention is a verdict of its own
+    ("nothing worth saying") since the owner ruling of 2026-10-17 — it sends
+    nothing and records nothing into his stream.
+    """
     if popup_kind == "tool_decide_event" and phase == "inform":
-        return isinstance(verdict.get("message"), str) and bool(
-            verdict["message"].strip()
-        )
+        return "message" in verdict and isinstance(verdict["message"], str)
     return isinstance(verdict.get(_verdict_key(popup_kind)), bool)
 
 

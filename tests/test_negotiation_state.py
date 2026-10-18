@@ -698,3 +698,33 @@ def test_inform_arms_a_reachable_bomb_with_a_stale_anchor(tmp_path):
     assert runner.calls[-1]["decision_id"] == "neg-ag1-decide-0"
     assert [it.status for it in store.list_agenda_items(0)] == ["completed"]
     store.close()
+
+
+def test_inform_with_an_empty_mention_sends_nothing_and_still_decides(tmp_path):
+    """Owner ruling 2026-10-17: she may say nothing when an event starts. The
+    silent inform sends no channel text, still counts as informed, and the
+    decide leg runs on its own trigger."""
+    agenda = DailyAgenda(0, (_item(9.0, 9.5),))
+    clock = VirtualClock(t_h=8.0)
+    session, store, runner = _session(tmp_path, clock=clock, agenda=agenda, verdicts=[
+        {"message": "", "reason": "he is not around"},                # silent inform
+        {"initiate": "yes", "reason": "going", "action": "follow"},   # decide 0
+    ])
+    session.on_message("hi")
+    clock.advance_hours(1.25)                    # 9.25: inside the window
+    r = session.on_message("morning")            # inform leg runs on the turn
+    assert r.proactive_out == ()                 # nothing reaches him
+    st = session._negotiations["ag1"]
+    assert st.informed is True
+    records = store.decisions_for_day(0)
+    assert records == []                         # the fake runner records none
+    assert runner.calls[-1]["decision_id"] == "neg-ag1-inform"
+    assert runner.calls[-1]["inputs"]["phase"] == "inform"
+    assert not any(m["role"] == "assistant" and "not around" in m["content"]
+                   for m in store.recent_messages(limit=30))
+    wake = session.next_negotiation_trigger_t_h(clock.now_h())
+    assert wake is not None and wake < 9.5        # the bomb is inside the window
+    clock.advance_hours(wake - clock.now_h())
+    session.check_negotiation(clock.now_h())
+    assert runner.calls[-1]["decision_id"] == "neg-ag1-decide-0"
+    store.close()

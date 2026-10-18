@@ -204,7 +204,9 @@ def test_inform_reason_is_never_the_mention():
     calls = [{"function": {"name": "tool_decide_event",
                            "arguments": '{"initiate": false, "reason": "gym soon"}'}}]
     verdict = parse_native_reply("tool_decide_event", calls, phase="inform")
-    assert verdict["message"] == ""
+    # A payload with no ``message`` key carries no mention at all: the inform
+    # stays a parse failure below (an explicit "" is silence since 2026-10-17).
+    assert "message" not in verdict
     store = SQLiteStore(":memory:", audit_mode=True)
     with pytest.raises(DecisionParseError, match="missing deciding flag"):
         DecisionRunner(store)._parse_raw(
@@ -240,11 +242,18 @@ def test_inform_action_is_dropped():
     assert verdict == {"message": "gym soon"}
 
 
-def test_inform_empty_message_is_invalid():
-    with pytest.raises(ValueError):
-        parse_verdict(
-            "tool_decide_event", '{"message": ""}', phase="inform"
-        )
+def test_inform_empty_message_is_licensed_silence():
+    """Owner ruling 2026-10-17: "you can just not warn him if he is not here
+    or it is not relevant" — an explicit empty ``message`` is a verdict ("say
+    nothing"), not a protocol failure. A payload with NO message key stays
+    invalid, so an off-shape answer is still visible as a parse failure."""
+    assert parse_verdict(
+        "tool_decide_event", '{"message": ""}', phase="inform"
+    ) == {"message": ""}
+    assert parse_verdict(
+        "tool_decide_event", '{"message": "", "reason": "he is not around"}',
+        phase="inform",
+    ) == {"message": "", "reason": "he is not around"}
     with pytest.raises(ValueError):
         parse_verdict(
             "tool_decide_event", '{"initiate": true}', phase="inform"
