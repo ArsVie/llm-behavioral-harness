@@ -174,9 +174,9 @@ def test_popup_call_requires_exactly_the_requested_tool(tmp_path):
         f"offered {offered} — tools are part of the context: one constant menu "
         "rides every call, never toggled (ruling 2026-09-13)"
     )
-    # tool_choice is never sent: a forced choice breaks this model, and the
-    # only remaining value ("auto") buys nothing.
-    assert call["tool_choice"] is None
+    # A forced choice (ruling 2026-10-17): the pop-up guarantees a tool call,
+    # and a backend that refuses the field is handled by the client fallback.
+    assert call["tool_choice"] == "required"
 
 
 def test_unknown_kind_falls_back_rather_than_offering_nothing(tmp_path):
@@ -192,7 +192,7 @@ def test_unknown_kind_falls_back_rather_than_offering_nothing(tmp_path):
     call = client.calls[-1]
     store.close()
     assert call["tools"], "no tools offered for an unknown kind"
-    assert call["tool_choice"] is None, "the field is never sent"
+    assert call["tool_choice"] == "required", "a native pop-up forces the tool"
 
 
 # -- the retry budget is bounded ------------------------------------------- #

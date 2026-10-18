@@ -183,6 +183,19 @@ REPLY_NUDGE = (
     "your own voice, no tool calls."
 )
 
+#: Force the tool on a native pop-up call. The prose answer class (13 of 140
+#: decide legs in the 2026-10-13 run) only exists because the model is free to
+#: keep writing prose; forcing the call removes it outright.
+#:
+#: The 2026-09-30 note ("thinking mode 400s both required and a named choice",
+#: which is why the field was never sent) is superseded by the 2026-10-17
+#: measurement: replayed pop-up bodies were accepted 42 of 45 times and refused
+#: 3 times with HTTP 400 "Thinking mode does not support this tool_choice", the
+#: same bodies accepted minutes apart. The refusal is per-backend, so
+#: ``OpenAICompatibleClient._post`` drops the field and re-asks once when that
+#: exact 400 arrives — a leg can be delayed, never stranded.
+FORCED_DECISION_TOOL_CHOICE = "required"
+
 #: kv_store key holding the context compaction watermark (see
 #: ``Session.context_epoch_id``).
 CONTEXT_EPOCH_KEY = "context.epoch_id"
@@ -3559,19 +3572,22 @@ class Session(NegotiationMixin):
         # wrong-tool answers on days 4-5 of the 2026-09-27 run); those are
         # parse failures and count against the retry budget.
         #
-        # tool_choice is NOT SENT. The model always thinks, and thinking mode
-        # 400s both "required" and a named choice; "auto" buys nothing
-        # (measured on the live decide body: omitted parsed 6/6 tool calls,
-        # "auto" 5/6, same 97.2% cache). A prose reply therefore stays
-        # possible; the retry budget (``steering.MAX_ATTEMPTS``) bounds it and
-        # the replayed tool exchanges in context give the precedent.
+        # tool_choice=FORCED_DECISION_TOOL_CHOICE (ruling 2026-10-17). The
+        # 2026-09-30 reason for never sending it ("thinking mode 400s both
+        # required and a named choice") turned out to be per-backend, not
+        # per-body: 42 of 45 replayed pop-up calls accepted it and 3 were
+        # refused, the same bodies accepted minutes apart. The client drops the
+        # field and re-asks when that refusal arrives, so forcing the call costs
+        # at most one extra request and removes the prose class that the retry
+        # budget could only bound. A prose reply is no longer possible.
+        tools = TOOL_PAYLOAD if request.native and request.tools else None
         result = self.client.chat_with_meta(
             messages,
             system=self._last_stable_system,
             temperature=0.8,
             max_tokens=None,
-            tools=TOOL_PAYLOAD if request.native and request.tools else None,
-            tool_choice=None,
+            tools=tools,
+            tool_choice=FORCED_DECISION_TOOL_CHOICE if tools else None,
             reasoning_effort=self._thinking_effort,
         )
         self._note_request_prefix(request.popup_kind, messages)

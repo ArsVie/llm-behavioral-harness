@@ -375,6 +375,22 @@ def _with_photos(payload: dict) -> dict:
     return {**payload, "messages": inlined}
 
 
+def _refuses_forced_tool_choice(resp: httpx.Response) -> bool:
+    """The endpoint rejected a forced ``tool_choice`` (thinking mode).
+
+    Measured 2026-10-17 on replayed pop-up bodies: ``required`` was accepted on
+    42 of 45 calls and refused on 3 with HTTP 400 "Upstream request failed:
+    [invalid_request_error] Thinking mode does not support this tool_choice" —
+    and the same three bodies had been accepted minutes earlier, so the refusal
+    belongs to the backend that took the request, not to the request itself.
+    """
+    try:
+        body = resp.text
+    except Exception:  # a closed or broken response must not mask the real error
+        return False
+    return "does not support this tool_choice" in body
+
+
 def _int_or_none(value: object) -> int | None:
     """Coerce a token count to int, tolerating bools/strs/None (never raises)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -569,6 +585,17 @@ class OpenAICompatibleClient:
                     )
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
                     time.sleep(_RETRY_BASE_DELAY_S * (2**attempt))
+                    if stream:
+                        resp.close()
+                    continue
+                if (resp.status_code == 400 and "tool_choice" in payload
+                        and _refuses_forced_tool_choice(resp)):
+                    # Ask the same request again without the forced choice
+                    # instead of losing the leg to a backend that will not
+                    # honour it. The field is gone after this, so a refusing
+                    # endpoint cannot loop; the retry spends one attempt of the
+                    # budget, which the six-attempt budget absorbs.
+                    payload.pop("tool_choice")
                     if stream:
                         resp.close()
                     continue
