@@ -19,6 +19,7 @@ from harness.negotiation_contract import (
 from harness.negotiation_episodes import emit_negotiation_episode
 from harness.negotiation_state import (
     NegotiationState,
+    arm_afk_deadline,
     decide_status_at,
     map_defer_n,
     next_trigger_t_h,
@@ -285,10 +286,11 @@ class NegotiationMixin:
         st.informed = True
         st.phase = NegotiationPhase.DECIDE.value
         st.turns_to_decide = 0            # the NEXT companion turn decides
-        st.afk_deadline_t_h = None
-        anchor = self._afk_anchor()
-        if anchor is not None:
-            st.afk_deadline_t_h = anchor + SHORT_AFK_H
+        # The bomb must be reachable from here: a deadline already past when the
+        # phase opens is dropped by the park and pre-empted by the backstop.
+        st.afk_deadline_t_h = arm_afk_deadline(
+            self._afk_anchor(), now=t_h, end_t_h=st.end_t_h,
+        )
         st.last_decide_at_t_h = t_h       # this turn must not decide
         self._persist_negotiation(st, t_h)
         self.store.log_event(

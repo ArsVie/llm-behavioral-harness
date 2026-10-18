@@ -148,6 +148,37 @@ def rearm_after_delay(
     return True
 
 
+#: Grace added to an AFK deadline that is already past when it is armed. The
+#: bomb must land strictly AFTER the instant the decide phase opens, or the
+#: decide is unreachable: ``next_trigger_t_h`` only considers strictly-future
+#: deadlines, so a past bomb drops out of the park and the next wake is the
+#: window close, where the backstop pre-empts the due leg (``decide_status_at``
+#: checks ``forced`` first). That pair force-skipped four live negotiations
+#: (d3/d7/d11 2026-10-14) with the user absent — the exact case the bomb exists
+#: for.
+AFK_ARM_GRACE_H = 1e-6
+
+
+def arm_afk_deadline(
+    anchor: float | None,
+    *,
+    now: float,
+    end_t_h: float,
+) -> float | None:
+    """AFK-bomb deadline for a decide phase opening at ``now``.
+
+    ``anchor + SHORT_AFK_H`` — the user already silent that long decides at the
+    next wake — clamped to ``(now, end_t_h)``. No anchor (no conversation open:
+    he is away by definition) arms at ``now`` + grace. None when nothing fits
+    before the window closes: the backstop owns it.
+    """
+    base = (anchor + SHORT_AFK_H) if anchor is not None else now
+    deadline = max(base, now + AFK_ARM_GRACE_H)
+    if deadline >= end_t_h - 1e-12:
+        return None
+    return deadline
+
+
 # converging pull-to-go (presented to the model as context, not a verdict)
 
 

@@ -36,7 +36,7 @@ from harness.negotiation_state import (
     window_ending_at,
 )
 from harness.session import Session
-from harness.steering import KIND_EVENT_POPUP
+from harness.steering import KIND_EVENT_POPUP, Steer
 from harness.store import SQLiteStore
 from tests.helpers.store import booted
 from harness.tools import DecisionConfig, DecisionResult
@@ -661,3 +661,40 @@ def test_an_informed_item_is_not_decided_twice_after_the_conversation_closes(
         informed=False, phase=NegotiationPhase.INFORM.value,
     )
     assert session._maybe_start_negotiation("ag1", 0, 9.0, None, out) is False
+
+
+# session: the inform leg arms a REACHABLE bomb when the anchor is stale
+
+
+def test_inform_arms_a_reachable_bomb_with_a_stale_anchor(tmp_path):
+    """Live d3/d7/d11 2026-10-14: he went quiet BEFORE the window opened, so
+    ``anchor + SHORT_AFK_H`` was already past when the inform leg opened the
+    decide phase — the park could see only the window close and the backstop
+    forced a skip. The arm must land strictly after the opening instant: the
+    decide leg then runs at that wake."""
+    agenda = DailyAgenda(0, (_item(9.0, 9.75),))
+    clock = VirtualClock(t_h=8.0)
+    session, store, runner = _session(tmp_path, clock=clock, agenda=agenda, verdicts=[
+        {"message": "off to draw"},                                   # inform
+        {"initiate": "yes", "reason": "going", "action": "follow"},   # decide 0
+    ])
+    session.on_message("hi")                    # conversation open, last user turn 8.0
+    clock.advance_hours(1.0)                    # 9.0: silent for an hour already
+    item = session._find_agenda_item("ag1", 0)
+    assert item is not None
+    out: list[tuple[str, str]] = []
+    steer = Steer(
+        steer_id=1, day=0, t_h=9.0, kind=KIND_EVENT_POPUP,
+        payload={"item_id": "ag1", "event": "gym", "state": "start"},
+    )
+    session._open_negotiation(item, 0, clock.now_h(), steer, out)
+    st = session._negotiations["ag1"]
+    assert st.afk_deadline_t_h is not None
+    assert st.afk_deadline_t_h > clock.now_h()          # reachable, not stale
+    wake = session.next_negotiation_trigger_t_h(clock.now_h())
+    assert wake == pytest.approx(st.afk_deadline_t_h)
+    clock.advance_hours(wake - clock.now_h())
+    session.check_negotiation(clock.now_h())             # the decide leg runs
+    assert runner.calls[-1]["decision_id"] == "neg-ag1-decide-0"
+    assert [it.status for it in store.list_agenda_items(0)] == ["completed"]
+    store.close()
