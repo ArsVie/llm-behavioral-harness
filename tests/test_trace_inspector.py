@@ -414,6 +414,46 @@ def test_an_unanswered_user_turn_is_found_across_a_system_row(tmp_path):
     assert found["duplicate-user-turn"].severity == trace.WARN
 
 
+def test_call_lines_are_not_chat_turns(tmp_path):
+    """His spoken lines are ordinary user rows; a call pairs them with her
+    replies, so the check must not read the voice lane as an ignored chat."""
+    conn, path = _db(tmp_path)
+    call = json.dumps({"channel": "call"})
+    conn.executemany(
+        "insert into messages (id,role,content,t_h,day,meta) values (?,?,?,?,?,?)",
+        [(1, "user", "you there?", 1.0, 0, None),
+         (2, "assistant", "here", 1.0, 0, None),
+         (3, "user", "hi", 2.0, 0, call),
+         (4, "user", "can you hear me", 2.0, 0, call),
+         (5, "user", "garbled", 2.0, 0, call),
+         (6, "assistant", "yes", 2.1, 0, call)],
+    )
+    conn.commit()
+    conn.close()
+    assert "unanswered-user-turn" not in _codes(path)
+
+
+def test_a_chat_turn_between_call_lines_is_still_found(tmp_path):
+    """The marker narrows the check, it does not silence it."""
+    conn, path = _db(tmp_path)
+    call = json.dumps({"channel": "call"})
+    conn.executemany(
+        "insert into messages (id,role,content,t_h,day,meta) values (?,?,?,?,?,?)",
+        [(1, "user", "hi", 1.0, 0, None),
+         (2, "assistant", "hey", 1.0, 0, None),
+         (3, "user", "left hanging", 2.0, 0, None),
+         (4, "user", "hi again", 3.0, 0, None),
+         (5, "assistant", "hey", 3.0, 0, None),
+         (6, "user", "in a call", 4.0, 0, call),
+         (7, "assistant", "yes", 4.1, 0, call)],
+    )
+    conn.commit()
+    conn.close()
+    found = _codes(path)
+    assert found["unanswered-user-turn"].severity == trace.ERROR
+    assert "#3" in found["unanswered-user-turn"].detail[0]
+
+
 # the card, metering and the cache
 
 
@@ -959,3 +999,24 @@ def test_a_textual_popup_needs_its_own_ledger_row(tmp_path):
     conn.close()
     found = _codes(path)["decision-calls-unmetered"]
     assert found.severity == trace.ERROR and "tool_decide_reply" in found.message
+
+
+def test_call_windows_from_the_events_cover_markerless_runs(tmp_path):
+    """Old runs have no meta marker, but they logged the call's start and end:
+    a user row inside that window is a spoken line."""
+    conn, path = _db(tmp_path)
+    conn.executemany(
+        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
+        [(1, "user", "hi", 1.0, 0), (2, "assistant", "hey", 1.0, 0),
+         (3, "user", "you there?", 2.0, 0),
+         (4, "user", "garbled", 2.05, 0),
+         (5, "assistant", "yes", 2.1, 0)],
+    )
+    conn.executemany(
+        "insert into state_events (id,day,t_h,event,detail) values (?,?,?,?,?)",
+        [(1, 0, 2.0, "call_started", "call=abc"),
+         (2, 0, 2.1, "call_ended", "call=abc minutes=6")],
+    )
+    conn.commit()
+    conn.close()
+    assert "unanswered-user-turn" not in _codes(path)

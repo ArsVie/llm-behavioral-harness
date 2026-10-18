@@ -88,6 +88,45 @@ def rows(conn: sqlite3.Connection, table: str, sql: str = "",
     return list(conn.execute(f"select * from {table} {sql}", params))
 
 
+def _call_windows(conn) -> list[tuple[float, float]]:
+    """``(start, end)`` virtual hours of the voice calls a run logged.
+
+    The ``meta.channel`` marker only exists on runs written after 2026-10-17.
+    Older runs still logged ``call_started``/``call_ended``, and a user row
+    inside such a window is a spoken line, not a chat turn.
+    """
+    spans: list[tuple[float, float]] = []
+    start: float | None = None
+    for r in rows(conn, "state_events"):
+        event = str(r["event"])
+        if event == "call_started":
+            start = float(r["t_h"])
+        elif event == "call_ended" and start is not None:
+            spans.append((start, float(r["t_h"])))
+            start = None
+    return spans
+
+
+def _in_windows(t_h: float, windows: list[tuple[float, float]]) -> bool:
+    """Include both edges: the opening line lands on the start stamp."""
+    return any(lo - 0.01 <= t_h <= hi + 0.01 for lo, hi in windows)
+
+
+def _is_call_row(r) -> bool:
+    """A row the voice-call lane wrote (``meta.channel == "call"``).
+
+    Call rows are his spoken lines and her spoken replies: they alternate inside
+    the call and answer each other, so they are not chat turns. Runs older than
+    the marker have no rows marked, which is why this check over-reports on
+    them by exactly the call lines.
+    """
+    try:
+        meta = _loads(r["meta"])
+    except (IndexError, KeyError):
+        return False
+    return isinstance(meta, dict) and meta.get("channel") == "call"
+
+
 def _loads(text: str | None) -> Any:
     if not text:
         return None
@@ -668,8 +707,15 @@ def _check_stream(ctx: Ctx) -> list[Finding]:
              for day, rs in sorted(resent_days.items())[:4]],
         ))
     convo = [r for r in stream if r["role"] in ("user", "assistant")]
+    # Chat turns only: a call's rows alternate inside the call window and answer
+    # each other, so counting them as chat claims he was ignored when she was in
+    # fact talking to him (14 of the 15 findings on the 2026-10-13-15 run were
+    # call lines). The marker ships 2026-10-17; older runs have none.
+    windows = _call_windows(ctx.conn)
+    chat = [r for r in convo if not _is_call_row(r)
+            and not _in_windows(float(r["t_h"]), windows)]
     unanswered = [
-        (a["id"], b["id"]) for a, b in itertools.pairwise(convo)
+        (a["id"], b["id"]) for a, b in itertools.pairwise(chat)
         if a["role"] == "user" and b["role"] == "user"
     ]
     if unanswered:

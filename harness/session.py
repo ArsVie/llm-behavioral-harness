@@ -3719,7 +3719,16 @@ class Session(NegotiationMixin):
         return f"{real.hour:02d}:{real.minute:02d}"
 
     def _call_row(self, role: str, content: str, t_h: float, day: int) -> int:
-        mid = self._persist_row(role, content, t_h, day)
+        """Persist one row of the voice-call lane, marked as such.
+
+        Every call row carries ``meta.channel = "call"``. Without it his spoken
+        lines land in ``messages`` as ordinary ``user`` rows: the audit counted
+        them as unanswered chat turns (14 of the 15 it flagged on the
+        2026-10-13-15 run sit inside call windows) and no later analysis could
+        tell voice from text (finding 2026-10-17).
+        """
+        mid = self._persist_row(role, content, t_h, day,
+                                meta={"channel": "call"})
         if self._call is not None:
             self._save_call({**self._call, "last_t_h": t_h})
         return mid
