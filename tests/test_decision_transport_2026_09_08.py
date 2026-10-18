@@ -167,12 +167,10 @@ def test_popup_call_requires_exactly_the_requested_tool(tmp_path):
     store.close()
 
     offered = [t["function"]["name"] for t in call["tools"]]
-    assert offered == [
-        "tool_decide_event", "tool_decide_reply", "tool_decide_proactive",
-        "tool_decide_call",
-    ], (
+    assert offered == ["tool_decide"], (
         f"offered {offered} — tools are part of the context: one constant menu "
-        "rides every call, never toggled (ruling 2026-09-13)"
+        "rides every call, never toggled (ruling 2026-09-13); the menu "
+        "collapsed to the single tool_decide (2026-10-17)"
     )
     # A forced choice (ruling 2026-10-17): the pop-up guarantees a tool call,
     # and a backend that refuses the field is handled by the client fallback.

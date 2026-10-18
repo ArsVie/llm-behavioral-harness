@@ -253,7 +253,7 @@ def _message_lane(role: str | None) -> int:
 #: Substrings that mark tool machinery in a streamed call reply: speech
 #: stops at the first one.
 _CALL_MARKUP_MARKERS = (
-    "dsml", "tool_call", "tool_decide_", "<invoke", "<parameter",
+    "dsml", "tool_call", "tool_decide", "<invoke", "<parameter",
     "function_call", "<antml",
 )
 
@@ -406,7 +406,7 @@ _TOOL_MARKUP_PATTERNS: tuple[str, ...] = (
     r"</?parameter\b[^>]*>",
     r"</?antml:\w+\b[^>]*>",
     # The harness's own textual-fallback notation, marker and payload.
-    r"^\s*tool_decide_(?:event|reply|proactive|call)\s*:\s*(?:\{.*?\})?",
+    r"^\s*tool_decide(?:_(?:event|reply|proactive|call))?\s*:\s*(?:\{.*?\})?",
 )
 _TOOL_MARKUP = re.compile("|".join(_TOOL_MARKUP_PATTERNS),
                           re.IGNORECASE | re.MULTILINE)
@@ -466,7 +466,7 @@ def strip_tool_markup(reply: str) -> str:
     # Belt and braces: if any recognisable machinery token SURVIVED the
     # stripping, the reply is not something to hand a person. Salvaging half a
     # tool call is worse than salvaging nothing, so give up rather than guess.
-    if re.search(r"DSML|tool_decide_|tool_call|<\s*/?\s*invoke", out,
+    if re.search(r"DSML|tool_decide|tool_call|<\s*/?\s*invoke", out,
                  re.IGNORECASE):
         return ""
     return out
@@ -3575,7 +3575,7 @@ class Session(NegotiationMixin):
         builder — a raw rebuild diverged at the first user message on
         2026-09-12), then the pop-up block as ``role="system"`` (harness
         input, never his words). Native transport offers the constant tool
-        menu; textual transport relies on the ``tool_decide_*: {...}``
+        menu; textual transport relies on the ``tool_decide: {...}``
         marker reply. ``max_tokens`` stays None: a cap must never starve a
         reasoning model (repo pitfall 3af0a5a).
         """

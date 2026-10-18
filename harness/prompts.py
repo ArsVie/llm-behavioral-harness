@@ -40,8 +40,8 @@ TOOL_PROTOCOL = (
     "conversation. A tool is there for its pop-up and nothing else: with no "
     "pop-up in front of you, there is nothing to fill in; answer the "
     "message itself. With no tool attached, answer a pop-up with the verdict "
-    "line alone, 'tool_decide_event: <verdict JSON>' or "
-    "'tool_decide_reply: <verdict JSON>', nothing around it."
+    "line alone, 'tool_decide: <verdict JSON>' carrying the kind the block "
+    "named, nothing around it."
 )
 
 #: Steer trust rule — DISABLED (empty string); kept so re-enabling is a one-line change.

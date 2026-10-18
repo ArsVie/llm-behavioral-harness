@@ -13,7 +13,6 @@ import pytest
 from harness.steering import NO_ACTIVE_EVENT, render_steer_block
 from harness.store import SQLiteStore
 from harness.tools import (
-    ANSWER_WITH,
     Capabilities,
     DecisionConfig,
     DecisionParseError,
@@ -24,6 +23,7 @@ from harness.tools import (
     EVENT_DECISION_REPLAYED,
     RawReply,
     TOOL_SCHEMAS,
+    answer_with,
     build_notice,
     load_decision_config,
     parse_native_reply,
@@ -647,7 +647,7 @@ def test_an_empty_native_reply_is_asked_once_more_with_the_requirement(tmp_path)
     )
     assert len(call.calls) == 2
     assert call.calls[0].nudge is None
-    assert "tool_decide_reply" in call.calls[1].nudge
+    assert "Call tool_decide now" in call.calls[1].nudge
     assert result.verdict["reply"] is True
     store.close()
 
@@ -675,7 +675,7 @@ def test_the_popup_ends_by_naming_the_tool_to_answer_with(tmp_path):
     runner.execute("d-name", "tool_decide_reply", REPLY_INPUTS,
                    Capabilities(True), call)
     last = call.calls[0].popup.rstrip().splitlines()[-1]
-    assert last == ANSWER_WITH.format(tool="tool_decide_reply")
+    assert last == 'Answer with: tool_decide (Kind: "reply")'
     store.close()
 
 def test_a_textual_reply_in_prose_is_not_re_asked(tmp_path):
@@ -707,3 +707,83 @@ def test_a_popup_without_an_event_label_renders_the_sentinel():
         "time": "12.0", "action": "decide", "delay_count": 0,
     })
     assert NO_ACTIVE_EVENT in rendered
+
+
+# condensed menu (owner, 2026-10-17): ONE decide tool, kind-named footer
+
+
+def test_the_condensed_menu_sends_one_tool():
+    """The wire menu is a single ``tool_decide`` with the kind discriminator
+    and the union of the four pop-ups' fields (the measured package)."""
+    assert [t["name"] for t in TOOL_SCHEMAS] == ["tool_decide"]
+    params = TOOL_SCHEMAS[0]["parameters"]
+    assert params["required"] == ["kind", "reason"]
+    assert params["properties"]["kind"]["enum"] == [
+        "event", "reply", "proactive", "call"
+    ]
+    assert {"initiate", "message", "reply", "terminate_event", "answer",
+            "turns", "reason"} <= set(params["properties"])
+
+
+def test_the_popup_footer_names_the_kind_per_popup():
+    assert answer_with("tool_decide_event") == \
+        'Answer with: tool_decide (Kind: "event")'
+    assert answer_with("tool_decide_reply") == \
+        'Answer with: tool_decide (Kind: "reply")'
+    assert answer_with("tool_decide_proactive") == \
+        'Answer with: tool_decide (Kind: "proactive")'
+    assert answer_with("tool_decide_call") == \
+        'Answer with: tool_decide (Kind: "call")'
+
+
+def _condensed_call(kind: str, **fields) -> list[dict]:
+    return [{"function": {"name": "tool_decide",
+                          "arguments": json.dumps(dict(kind=kind, **fields))}}]
+
+
+def test_condensed_native_calls_route_by_kind():
+    """Each pop-up kind parses out of the single tool's call, kind stripped."""
+    assert parse_native_reply("tool_decide_event", _condensed_call(
+        "event", initiate="yes", reason="r"))["action"] == "follow"
+    assert parse_native_reply("tool_decide_reply", _condensed_call(
+        "reply", reply=True, reason="r"))["reply"] is True
+    assert parse_native_reply("tool_decide_proactive", _condensed_call(
+        "proactive", initiate=False, reason="r"))["initiate"] is False
+    assert parse_native_reply("tool_decide_call", _condensed_call(
+        "call", answer=True, reason="r"))["answer"] is True
+    verdict = parse_native_reply("tool_decide_event", _condensed_call(
+        "event", initiate="yes", reason="r"))
+    assert "kind" not in verdict
+
+
+def test_a_wrong_kind_is_not_this_popups_answer():
+    """The wrong kind is the package's residual failure mode: it must fail
+    loudly (and name itself), and a correct call further down still wins."""
+    wrong = _condensed_call("call", answer=True)
+    with pytest.raises(ValueError) as err:
+        parse_native_reply("tool_decide_event", wrong)
+    assert "kind 'call'" in str(err.value)
+    mixed = wrong + _condensed_call("event", initiate="no", reason="r")
+    assert parse_native_reply("tool_decide_event", mixed)["initiate"] is False
+
+
+def test_legacy_tool_names_and_markers_still_parse():
+    """Old replays and the textual fallback keep working: the legacy four
+    names are accepted by both parsers (no kind required)."""
+    legacy = [{"function": {"name": "tool_decide_call",
+                            "arguments": '{"answer": true, "reason": "r"}'}}]
+    assert parse_native_reply("tool_decide_call", legacy)["answer"] is True
+    assert parse_textual_reply(
+        "tool_decide_event",
+        'tool_decide_event: {"initiate": "yes", "reason": "r"}',
+    )["action"] == "follow"
+
+
+def test_a_condensed_textual_marker_routes_by_its_kind():
+    assert parse_textual_reply(
+        "tool_decide_proactive",
+        'tool_decide: {"kind": "proactive", "initiate": true, "reason": "r"}',
+    )["initiate"] is True
+    with pytest.raises(ValueError):
+        parse_textual_reply("tool_decide_event",
+                            'tool_decide: {"reason": "r"}')

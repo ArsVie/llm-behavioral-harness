@@ -22,132 +22,76 @@ from harness.steering import NO_ACTIVE_EVENT
 
 # Tool schemas (Hermes-style {name, description, parameters})
 
+#: The condensed menu (owner, 2026-10-17): ONE decide tool with a ``kind``
+#: discriminator and the union of the four pop-ups' fields. The spike
+#: (``experiments/decide_tools_spike.py``, ``onerq`` arm) measured the package
+#: — condensed menu + kind named in the pop-up + forced tool_choice — at 1
+#: broken call in 44, against 7 of 12 prose replies for the base menu on the
+#: prose-prone cells. The internal pop-up kinds (``tool_decide_event`` …) are
+#: unchanged: they stay the leg/record vocabulary everywhere, only the wire
+#: menu collapsed.
 TOOL_SCHEMAS: list[dict] = [
     {
-        "name": "tool_decide_event",
+        "name": "tool_decide",
         "description": (
-            "Your call on the event in the pop-up block above. The block "
-            "carries the context (Event, State, Time, Phase, ...); do NOT "
-            "echo it back. Phase inform: the event is coming up and he does "
+            "Your answer to the pop-up block above. The block carries the "
+            "context (Event/Proactive/Incoming call, State, Time, Phase, "
+            "...); do NOT echo it back. Set kind to what the block is: "
+            "\"event\" (an agenda event), \"reply\" (a user message while an "
+            "event is in progress), \"proactive\" (you considering reaching "
+            "out first), \"call\" (he is calling). Then fill ONLY that "
+            "kind's fields: event -> initiate yes/no/defer + reason, or "
+            "message with Phase inform (the event is coming up and he does "
             "not need to hear about it — you can just not warn him if he is "
-            "not here or it is not relevant. Send message with a short, "
-            "natural line only when there is a reason to; an empty message "
-            "means you say nothing, and that is a fine answer. Otherwise "
-            "fill ONLY the verdict. Skippable no means the event is a "
-            "commitment: go. The pop-up is the whole of this tool's job: "
-            "with none in front of you, an upcoming event is not yours to "
-            "announce and there is no verdict to fill in."
+            "not here or it is not relevant; a short, natural line only "
+            "when there is a reason to, and an empty message is a fine "
+            "answer); reply -> reply + reason (+ terminate_event); "
+            "proactive -> initiate true/false + reason; call -> answer "
+            "true/false + reason. A skippable:no event is a commitment: "
+            "go. With no pop-up in front of you there is nothing to fill "
+            "in."
         ),
         "parameters": {
             "type": "object",
             "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["event", "reply", "proactive", "call"],
+                    "description": "Which pop-up this answers.",
+                },
                 "initiate": {
                     "type": "string",
                     "enum": ["yes", "no", "defer"],
-                    "description": "yes = go now, no = skip it, defer = stay "
-                                   "where you are and be asked again later.",
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "Why you chose that.",
-                },
-                "turns": {
-                    "type": "integer",
-                    "description": "Only with defer: how many more turns you "
-                                   "want. Omit and the runtime picks.",
+                    "description": "event only: yes = go now, no = skip it, "
+                                   "defer = stay where you are and be asked "
+                                   "again.",
                 },
                 "message": {
                     "type": "string",
-                    "description": "Only with Phase inform: your natural "
-                                   "one-line mention of the upcoming event, "
-                                   "or empty to say nothing.",
+                    "description": "event + Phase inform only: your natural "
+                                   "one-line mention, or empty to say "
+                                   "nothing.",
                 },
-            },
-            "required": [],
-        },
-    },
-    {
-        "name": "tool_decide_reply",
-        "description": (
-            "Pop-up decision fired when a user message arrives while an "
-            "event is in progress. The pop-up inputs (Event, State, Time) "
-            "and the latest user message are already in the pop-up block; "
-            "do NOT echo them back. Fill ONLY the verdict: whether to reply "
-            "in context (e.g. \"I'm in class, what do you want\") or not "
-            "reply (the server notifies the user), and whether the event "
-            "should be terminated to follow the user's intent."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
                 "reply": {
                     "type": "boolean",
-                    "description": "Whether to reply now: true = reply in "
-                                   "context, false = do not reply (server "
-                                   "notifies the user).",
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "Short plain-language reason for the "
-                                   "verdict.",
+                    "description": "reply only: true = answer now in "
+                                   "context, false = do not answer (the "
+                                   "server notifies him).",
                 },
                 "terminate_event": {
                     "type": "boolean",
-                    "description": "Whether the in-progress event should be "
-                                   "terminated to follow the user's intent.",
+                    "description": "reply only: end the in-progress event "
+                                   "to follow his intent.",
                 },
-            },
-            "required": ["reply", "reason"],
-        },
-    },
-    {
-        "name": "tool_decide_proactive",
-        "description": (
-            "Pop-up decision fired when a grounded proactive intent is "
-            "due (you considering reaching out first). The "
-            "pop-up block already carries the intent context (Proactive "
-            "hook, Reason, Source, Validity, and the Latest user message "
-            "when one exists); do NOT echo it back. Fill ONLY the "
-            "verdict: whether to initiate the proactive message now, "
-            "with a prose reason. initiate=false declines this fire: "
-            "the opportunity is consumed quietly and no message goes "
-            "out; nothing else happens."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "initiate": {
-                    "type": "boolean",
-                    "description": "Whether to send the proactive message "
-                                   "now: true = initiate, false = decline "
-                                   "this fire.",
-                },
-                "reason": {
-                    "type": "string",
-                    "description": "Short plain-language reason for the "
-                                   "verdict.",
-                },
-            },
-            "required": ["initiate", "reason"],
-        },
-    },
-    {
-        "name": "tool_decide_call",
-        "description": (
-            "Pop-up decision fired when he calls you (a voice call). The "
-            "pop-up block carries the time and what you are doing; do NOT "
-            "echo it back. Fill ONLY the verdict: answer=true picks up and "
-            "you talk to him by voice; answer=false lets it ring out, it "
-            "shows as a missed call and you text him instead. Decide the way "
-            "you would right now: your mood, your energy, how busy you are."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
                 "answer": {
                     "type": "boolean",
-                    "description": "true = pick up now, false = let it ring "
-                                   "out (a missed call).",
+                    "description": "call only: true = pick up, false = let "
+                                   "it ring out.",
+                },
+                "turns": {
+                    "type": "integer",
+                    "description": "event + defer only: how many more "
+                                   "turns; omit and the runtime picks.",
                 },
                 "reason": {
                     "type": "string",
@@ -155,7 +99,7 @@ TOOL_SCHEMAS: list[dict] = [
                                    "verdict.",
                 },
             },
-            "required": ["answer", "reason"],
+            "required": ["kind", "reason"],
         },
     },
 ]
@@ -170,6 +114,20 @@ DECISION_KINDS = (
     "tool_decide_event", "tool_decide_reply", "tool_decide_proactive",
     "tool_decide_call",
 )
+
+#: The single wire tool of the condensed menu. The response parsers accept it
+#: by name and route on its ``kind`` argument; the four legacy names above keep
+#: parsing (old wire replays, textual fallbacks, tests).
+CONDENSED_TOOL_NAME = "tool_decide"
+
+#: popup_kind -> condensed kind string (and back, for the parsers).
+KIND_OF = {
+    "tool_decide_event": "event",
+    "tool_decide_reply": "reply",
+    "tool_decide_proactive": "proactive",
+    "tool_decide_call": "call",
+}
+POPUP_KIND_OF = {v: k for k, v in KIND_OF.items()}
 
 #: Canonical state-event names recorded by the decision layer.
 EVENT_DECISION_PARSE_FAILED = "decision_parse_failed"
@@ -228,14 +186,23 @@ class PopupRequest:
     nudge: str | None = None
 
 
-#: The last line of every pop-up: the tool that answers it. All four decision
-#: tools are on every call (one constant menu), and the event and proactive
-#: pop-ups both ask for ``Initiate``, so without it she sometimes answers with
-#: the wrong tool and the decision is lost: replaying live call #71 (a
-#: proactive pop-up answered with tool_decide_event) 65 times each way, 7
-#: lost as sent (5 wrong tool, 2 no tool call) against 0 with this line
-#: (2026-09-30, amadeus/research §5).
+#: The last line of every pop-up: the tool that answers it, its kind named.
+#: All four pop-ups share ONE wire tool (the condensed menu), and the event and
+#: proactive pop-ups both ask for ``Initiate``, so without the line she
+#: sometimes answers with the wrong tool and the decision is lost: replaying
+#: live call #71 (a proactive pop-up answered with the event tool) 65 times
+#: each way, 7 lost as sent (5 wrong tool, 2 no tool call) against 0 with this
+#: line (2026-09-30, amadeus/research §5). With one tool the kind is what makes
+#: the pop-up unambiguous; naming it here was measured as part of the shipping
+#: package (2026-10-17).
 ANSWER_WITH = "Answer with: {tool}"
+
+
+def answer_with(popup_kind: str) -> str:
+    """The footer line for ``popup_kind``: the one tool, its kind named."""
+    return ANSWER_WITH.format(
+        tool=f'tool_decide (Kind: "{KIND_OF[popup_kind]}")'
+    )
 
 #: Appended to a native pop-up whose reply carried no tool call AND no text;
 #: used for at most one extra call.
@@ -391,9 +358,12 @@ def _brace_payload(text: str, start: int) -> str | None:
     return None
 
 
-#: Textual marker per tool, tolerant of quotes/whitespace/linebreaks.
+#: Textual marker per tool, tolerant of quotes/whitespace/linebreaks. The
+#: condensed marker (``tool_decide: {...}``) routes by the kind in its payload;
+#: the legacy four keep parsing for old replays.
 _TEXTUAL_MARKER = re.compile(
-    r"tool_(decide_event|decide_reply|decide_proactive|decide_call)\s*:\s*(\{)",
+    r"tool_(decide_event|decide_reply|decide_proactive|decide_call|decide)"
+    r"\s*:\s*(\{)",
     re.IGNORECASE,
 )
 
@@ -624,9 +594,11 @@ def _valid_verdict(
 def parse_textual_reply(
     popup_kind: str, text: str, phase: str | None = None,
 ) -> dict:
-    """Find the ``tool_decide_*: {...}`` marker in reply text and parse the payload.
+    """Find the ``tool_decide: {...}`` (or legacy ``tool_decide_*: {...}``)
+    marker in reply text and parse the payload.
 
-    Tolerant of quotes, linebreaks and surrounding prose.
+    Tolerant of quotes, linebreaks and surrounding prose. The condensed
+    marker routes by the ``kind`` inside its payload.
     """
     m = _TEXTUAL_MARKER.search(text)
     if not m:
@@ -637,6 +609,20 @@ def parse_textual_reply(
     payload = _brace_payload(text, m.start(2))
     if payload is None:
         raise ValueError(f"unbalanced braces after '{found_kind}:' marker")
+    if found_kind == CONDENSED_TOOL_NAME:
+        try:
+            obj = json.loads(payload)
+        except ValueError:
+            obj = None
+        obj = obj if isinstance(obj, dict) else {}
+        kind = str(obj.get("kind", "")).strip().lower()
+        mapped = POPUP_KIND_OF.get(kind)
+        if mapped is None:
+            raise ValueError(
+                f"{CONDENSED_TOOL_NAME} marker without a usable kind: "
+                f"{obj.get('kind')!r}"
+            )
+        found_kind = mapped
     return parse_verdict(found_kind, payload, phase=phase)
 
 
@@ -661,12 +647,14 @@ def parse_native_reply(
     """Extract the verdict from a native function-calling response.
 
     ``tool_calls`` entries are the OpenAI shape; the first call named
-    ``popup_kind`` wins. ``phase`` selects the inform verdict shape.
+    ``popup_kind`` (legacy) or the condensed ``tool_decide`` carrying the
+    matching ``kind`` wins. ``phase`` selects the inform verdict shape.
     """
+    mismatched_kind = None
     for call in tool_calls or []:
         fn = call.get("function") or {}
         name = fn.get("name", "")
-        if name != popup_kind:
+        if name not in (popup_kind, CONDENSED_TOOL_NAME):
             continue
         args = fn.get("arguments")
         if isinstance(args, str):
@@ -684,10 +672,24 @@ def parse_native_reply(
             raise ValueError(
                 f"native {popup_kind} arguments are not an object: {args!r}"
             )
+        if name == CONDENSED_TOOL_NAME:
+            # The condensed menu routes by its own ``kind``: a call of the
+            # wrong kind is not this pop-up's answer (measured: the wrong kind
+            # is the package's one residual failure mode).
+            kind = str(args.get("kind", "")).strip().lower()
+            if kind != KIND_OF[popup_kind]:
+                mismatched_kind = args.get("kind")
+                continue
+            args = {k: v for k, v in args.items() if k != "kind"}
         return _normalize_verdict(popup_kind, args, phase=phase)
+    detail = (
+        f" (a {CONDENSED_TOOL_NAME} call carried kind {mismatched_kind!r})"
+        if mismatched_kind is not None else ""
+    )
     raise ValueError(
         f"no tool call named {popup_kind} in native reply "
         f"(got: {[ (c.get('function') or {}).get('name') for c in tool_calls or [] ]})"
+        f"{detail}"
     )
 
 
@@ -868,7 +870,7 @@ class DecisionRunner:
         request = PopupRequest(
             popup_kind=popup_kind,
             popup=(render_popup(popup_kind, inputs) + "\n"
-                   + ANSWER_WITH.format(tool=popup_kind)),
+                   + answer_with(popup_kind)),
             # One constant menu on every call: tools are part of the
             # context and never toggle (ruling 2026-09-13).
             tools=TOOL_SCHEMAS,
@@ -881,7 +883,7 @@ class DecisionRunner:
             # Neither a tool call nor text: ask once more with the requirement
             # stated before calling it a parse failure.
             raw = call(replace(request, nudge=NATIVE_REASK.format(
-                tool=popup_kind)))
+                tool=CONDENSED_TOOL_NAME)))
         raw_reply = (json.dumps(raw.tool_calls, ensure_ascii=False)
                      if raw.tool_calls else raw.text)
         try:
