@@ -35,7 +35,7 @@ from harness.faces import mod_blush, mod_scene, paragraph_faces, split_face_mods
 from harness.prompts import (CALL_END_ROW, CALL_HUNG_UP_RINGING_ROW,
                              CALL_START_ROW)
 from observability.calls import stamp
-from observability.db import repo_root
+from observability.db import deployed_runs, repo_root
 
 #: Rows the page loads when it opens (it then only asks for newer ones).
 HISTORY_MAX = 300
@@ -68,8 +68,20 @@ WEB_API = "http://127.0.0.1:{port}"
 
 
 def chat_db() -> Path:
+    """HARNESS_CHAT_DB, else the run the live launcher deploys, else run 1's.
+
+    The default follows ``~/.hermes/scripts/live_telegram.sh``: resetting the
+    bot to a new run (a fresh ``--db`` path) moves this page with it. Before
+    2026-10-18 the fallback was the run-1 path alone, so a reset left the
+    debug window showing a retired run's conversation.
+    """
     raw = os.environ.get("HARNESS_CHAT_DB", "").strip()
-    return Path(raw) if raw else repo_root() / "results/live-companion/companion.db"
+    if raw:
+        return Path(raw)
+    for path, deployment in deployed_runs().items():
+        if deployment.channel == "telegram":
+            return Path(path)
+    return repo_root() / "results/live-companion/companion.db"
 
 
 def photo(name: str) -> Path | None:
