@@ -520,3 +520,16 @@ def test_replan_plans_current_day_with_real_scores():
     after = sorted((float(r["t_h"]), r["status"])
                    for r in store.schedule_events_for_seed(SEED))
     assert after == before, "replan on the finished store drifted the schedule"
+
+
+def test_a_run_logs_its_own_startup():
+    """A restart has to be visible in the stream: cache forensics could not
+    tell a mid-run code change from a defect without it (finding E12)."""
+    store, clock, session = _session(replies=["ok!"])
+    channel = FakeChannel()
+    run_runtime(store, session, ProactiveSchedule.restore(SEED, store),
+                channel, max_hours=0.1)
+    startups = [e for e in store.events_since(0) if e["event"] == "startup"]
+    assert len(startups) == 1
+    assert startups[0]["detail"].startswith("model=")
+    store.close()

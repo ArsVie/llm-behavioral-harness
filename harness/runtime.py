@@ -236,6 +236,16 @@ class AsyncRuntime:
             recover = getattr(self.session, "recover_open_call", None)
             if recover is not None:
                 await self._session_call(recover)
+            # Say the run started. Without this row the stream holds no restart
+            # boundary at all: in the 2026-10-13 run the stable system changed
+            # at t=96.74 and nothing in the DB said a new build had booted, so
+            # cache forensics could not tell a mid-run code change from a
+            # defect (2026-10-17 findings E12).
+            self.store.log_event(
+                self.session.clock.day(), self.session.clock.now_h(),
+                "startup",
+                f"model={getattr(self.session.client, 'model', None) or '?'}",
+            )
             # Her clock starts before the channel does: the pending backlog
             # resolves as initialization, independent of any user message.
             settled = await self._session_call(
