@@ -584,7 +584,15 @@ class OpenAICompatibleClient:
                         json=payload,
                     )
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                    time.sleep(_RETRY_BASE_DELAY_S * (2**attempt))
+                    delay = _RETRY_BASE_DELAY_S * (2**attempt)
+                    # A retry is a re-request: without this line a 429 storm is
+                    # invisible everywhere but the caller's own error record
+                    # (2026-10-13 run: items lost to 429s, nothing in the log).
+                    _logger.warning(
+                        "LLM HTTP %d — retrying in %.1fs (attempt %d/%d)",
+                        resp.status_code, delay, attempt + 1, self.max_retries,
+                    )
+                    time.sleep(delay)
                     if stream:
                         resp.close()
                     continue
@@ -608,7 +616,12 @@ class OpenAICompatibleClient:
             except httpx.HTTPError as exc:
                 last_error = exc
                 if attempt < self.max_retries:
-                    time.sleep(_RETRY_BASE_DELAY_S * (2**attempt))
+                    delay = _RETRY_BASE_DELAY_S * (2**attempt)
+                    _logger.warning(
+                        "LLM transport error (%s) — retrying in %.1fs (attempt %d/%d)",
+                        exc.__class__.__name__, delay, attempt + 1, self.max_retries,
+                    )
+                    time.sleep(delay)
                     continue
                 raise
         raise RuntimeError(f"LLM call failed after {self.max_retries + 1} attempts: {last_error}")

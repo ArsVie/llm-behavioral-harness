@@ -129,3 +129,24 @@ def test_truncation_is_warned_but_persisted(monkeypatch, caplog):
     assert result.content == "half a sen"
     assert result.finish_reason == "length"
     assert "truncated" in caplog.text
+
+
+def test_a_retryable_status_leaves_a_warning_line(monkeypatch, caplog):
+    """The retry has to be findable afterwards: the ledger does not carry
+    transport retries, so the log line is the only trace of a 429 storm."""
+    client = _client(monkeypatch, [_status(429), _ok()])
+    with caplog.at_level("WARNING", logger="harness.client"):
+        client.chat([{"role": "user", "content": "hi"}])
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("HTTP 429" in line and "retrying" in line for line in logged), logged
+
+
+def test_a_transport_error_leaves_a_warning_line(monkeypatch, caplog):
+    error = httpx.ConnectError(
+        "boom", request=httpx.Request("POST", "https://x/v1/chat/completions")
+    )
+    client = _client(monkeypatch, [error, _ok()])
+    with caplog.at_level("WARNING", logger="harness.client"):
+        client.chat([{"role": "user", "content": "hi"}])
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("transport error" in line and "retrying" in line for line in logged), logged
