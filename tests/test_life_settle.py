@@ -162,18 +162,27 @@ def test_a_restart_past_midnight_drains_yesterday_before_judging_it(tmp_path):
     assert after.current_day == 1
 
 
-def test_a_first_boot_in_the_evening_asks_nothing_about_the_morning(tmp_path):
-    """A DB born at 18:40 starts her life at 18:40; a restart at 18:40
-    would replay the morning."""
+def test_a_first_boot_drains_the_day_from_its_midnight(tmp_path):
+    """Owner ruling 2026-10-18 (VERBATIM "First boot drains the day"): a DB
+    born at 18:40 no longer starts her life at 18:40 — the day's boundaries
+    are queued from the day's midnight and resolved at their planned hours,
+    one pop-up per settle (the runtime walks the clock through them)."""
     items = (_item(6.97, 7.5, "math practice", "ag1"),
              _item(11.0, 12.0, "lifting", "ag2"),
              _item(17.0, 18.0, "anime", "ag3"))
     fresh = make_store(tmp_path, "fresh.db")
     fresh.save_agenda(0, DailyAgenda(0, items))
-    client = FakeClient(responses=[])
-    _session(fresh, client=client, t_h=18.67).settle_pending("startup")
-    assert client.calls == []
-    assert fresh.decisions_for_day(0) == []
+    client = FakeClient(responses=[_decide(f"c{i}") for i in range(1, 7)])
+    session = _session(fresh, client=client, t_h=18.67)
+    session.mark_first_boot_walk()  # what the runtime's startup walk does
+    session.settle_pending("startup")
+    # The morning is drained, not skipped: the first boundary resolves now.
+    assert len(client.calls) == 1
+    assert len(fresh.decisions_for_day(0)) == 1
+    for _ in range(2):
+        session.clock.advance_hours(0.01)
+        session.settle_pending("event-instant")
+    assert len(client.calls) == 3
 
     restarted = booted(make_store(tmp_path, "restart.db"))
     restarted.save_agenda(0, DailyAgenda(0, items))
@@ -186,3 +195,13 @@ def test_a_first_boot_in_the_evening_asks_nothing_about_the_morning(tmp_path):
         session.clock.advance_hours(0.01)
         session.settle_pending("event-instant")
     assert len(client.calls) == 3
+
+
+def test_is_first_boot_reads_the_boundary_check(tmp_path):
+    """The runtime's startup probe: a fresh store is a first boot; any
+    boundary check on record makes the next start a restart."""
+    fresh = make_store(tmp_path, "fresh.db")
+    session = _session(fresh, client=FakeClient(responses=[]), t_h=0.5)
+    assert session.is_first_boot() is True
+    session.settle_pending("startup")
+    assert session.is_first_boot() is False

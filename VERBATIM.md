@@ -1,7 +1,7 @@
 # Verbatim design — internal context and event decisions
 
 Status: current design record, not an implementation claim.
-Last updated: 2026-09-30.
+Last updated: 2026-10-18.
 
 This record keeps the user's decisive wording. Editorial text is limited to the
 context needed to understand each quote; implementation gaps are listed after
@@ -252,6 +252,31 @@ days' rows keep the old header.
 `faces.FACES` describes each face by what the image shows (eyes, mouth, blush)
 and then what it conveys, not the situation it is for. The old rubrics named
 situations and pulled 65 of 109 picks to embarrassed or flustered.
+
+## First boot drains the day (2026-10-18)
+
+Context: a fresh boot at 13:15 left the morning's planned activity (08:30)
+unresolved; the runtime's first-boot branch skipped every boundary before the
+boot. The old code comment there ("her life starts at the boot, and nothing
+before it is asked") is agent guidance, not an owner ruling.
+
+> At first boot, the planned activities should be drained as if they happened
+> at the time they were planned for. It should go boot -> context / state
+> loaded -> day planner / time 00:00 -> fast forward to events that should
+> have happened if real time is past them -> decide -> repeat until queue is
+> empty -> real time.
+
+> we should record it if it's not
+
+Mechanics as understood (agent restatement, pending confirmation in full):
+the first boot lives the day before going live. The clock starts at the day's
+00:00, the day planner plans the day, then the runtime fast-forwards through
+every scheduled instant real time has already passed: at each instant the
+decision is asked and answered as if it happened then (records stamped at the
+planned instant, in order, one pop-up per turn), the loop repeating until no
+queued instant remains; only then does the clock sit at real time and the
+channels serve live. Nothing is silently skipped: every drained decision and
+every resolution is recorded.
 
 ## Explicitly deferred
 

@@ -226,6 +226,8 @@ class AsyncRuntime:
         with the ``on_command`` callback.
         """
         if self.anchor is not None:
+            if await self._session_call(self.session.is_first_boot):
+                await self._drain_first_boot()
             self._apply_anchor_resume()
         self._loop = asyncio.get_running_loop()
         started = False
@@ -347,13 +349,67 @@ class AsyncRuntime:
 
     # anchor resume
 
+    async def _drain_first_boot(self) -> None:
+        """Owner ruling 2026-10-18 (VERBATIM, "First boot drains the day").
+
+        The first boot lives the day before going live: day 0's plan was made
+        at its midnight (``build_runtime`` ensures the day at clock 0.0), so
+        the clock walks the day's agenda instants in order — advance to each
+        instant real time has already passed, resolve it there (decisions
+        stamped at the planned hour, nothing sent: the channel is not up yet),
+        and repeat until no queued instant remains. ``_apply_anchor_resume``
+        then parks the clock at the real hour. A restart is unchanged: it
+        replays from its last boundary check instead of walking.
+        """
+        assert self.anchor is not None  # anchor mode only
+        if not self.session.life_instants_enabled():
+            return
+        await self._session_call(self.session.mark_first_boot_walk)
+        target = self.anchor.t_h_at(self._now())
+        if self.max_virtual_hours is not None:
+            target = min(target, self.max_virtual_hours)
+        while True:
+            now = self.session.clock.now_h()
+            nxt = await self._session_call(self.session.next_event_instant, now)
+            if nxt is None or nxt > target:
+                break
+            async with self._lock:
+                at = self.session.clock.now_h()
+                if at < nxt:
+                    self.session.clock.advance_hours(nxt - at)
+            try:
+                await self._session_call(
+                    self.session.settle_pending, "event-instant"
+                )
+            except asyncio.CancelledError:
+                raise  # shutdown, not a failed instant
+            except Exception as exc:  # noqa: BLE001 - the boot outlives one instant
+                _logger.exception("draining a first-boot instant failed")
+                self.store.log_event(
+                    self.session.clock.day(), self.session.clock.now_h(),
+                    "settle_failed", f"error={type(exc).__name__}: {exc}",
+                )
+                if not self.survive_turn_failures:
+                    raise
+                # Park just past the instant: the walk only moves forward.
+                async with self._lock:
+                    self.session.clock.advance_hours(1e-3)
+        # Every window the walk lived fully past resolves: a live turn runs
+        # the same transition in _chat, and the walk talks to no one.
+        await self._session_call(
+            self.session.apply_agenda_window_transition,
+            self.session.clock.now_h(),
+        )
+
     def _apply_anchor_resume(self) -> None:
         """Position the virtual clock at the CURRENT real virtual hour
         (``anchor.t_h_at(now)``) on startup, instead of the persisted day's
         virtual midnight.
 
-        Raises on clock skew: the persisted state already reached a later
-        virtual hour than the anchor maps the wall clock to.
+        On a first boot the day was already walked to the wall clock by
+        ``_drain_first_boot``; this then parks at the real hour and checks
+        skew. Raises on clock skew: the persisted state already reached a
+        later virtual hour than the anchor maps the wall clock to.
         """
         assert self.anchor is not None  # anchor mode only
         t_h_start = self.anchor.t_h_at(self._now())

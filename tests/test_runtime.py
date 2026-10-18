@@ -7,6 +7,7 @@ via the store and by agenda items seeded for the event hours.
 """
 
 import asyncio
+import json
 
 
 import engine.rng as rng_mod
@@ -15,6 +16,7 @@ from harness.behavior import derive_behavior
 from harness.channels.base import FakeChannel
 from harness.client import FakeClient
 from harness.clock import VirtualClock
+from harness.domain import AgendaItem, DailyAgenda
 from harness.judge import ScriptedJudge
 from harness.proactive import IntentResolver
 from harness.runtime import AsyncRuntime, TimeScale
@@ -24,16 +26,20 @@ from harness.scheduler import (
     day_scores,
 )
 from harness.session import Session
+from harness.anchor import RealTimeAnchor
+from harness.tools import DecisionConfig
 from tests.helpers import (
     SeamStore,
     feed_when_started,
     ground_agenda,
     make_session,
+    make_store,
     no_wait,
     rows,
     suppressed_codes,
 )
 from tests.helpers.runtime import run_runtime
+from tests.helpers.store import booted
 
 PERSONA = PersonaParams()
 TIMING = TimingParams()
@@ -532,4 +538,80 @@ def test_a_run_logs_its_own_startup():
     startups = [e for e in store.events_since(0) if e["event"] == "startup"]
     assert len(startups) == 1
     assert startups[0]["detail"].startswith("model=")
+    store.close()
+
+
+def _drain_store(tmp_path, name):
+    store = make_store(tmp_path, name)
+    store.save_agenda(0, DailyAgenda(0, (
+        AgendaItem("ag1", 6.97, 7.5, "math practice", "arc", "arc1", 0.8, "planned"),
+        AgendaItem("ag2", 11.0, 12.0, "lifting", "arc", "arc1", 0.8, "planned"),
+        AgendaItem("ag3", 17.0, 18.0, "anime", "arc", "arc1", 0.8, "planned"),
+    )))
+    return store
+
+
+def _drain_session(store, client):
+    return Session(
+        store, persona=PERSONA, timing=TIMING, variant=VARIANT, seed=SEED,
+        client=client, clock=VirtualClock(0.0),
+        judge=ScriptedJudge(score=0.5).judge_day,
+        decision_config=DecisionConfig(),
+    )
+
+
+def _decide_tool(call_id: str) -> dict:
+    return {"content": "", "tool_calls": [{
+        "id": call_id, "name": "tool_decide",
+        "arguments_json": json.dumps(
+            {"kind": "event", "initiate": True, "reason": "ready"}
+        ),
+    }]}
+
+
+def test_first_boot_walks_the_day_before_going_live(tmp_path):
+    """Owner ruling 2026-10-18 (VERBATIM "First boot drains the day"): a fresh
+    store booted at 18:40 does not jump the clock to the wall hour and forget
+    the morning. The day's boundaries are walked in order, each popped at its
+    planned hour, and the clock parks at the wall hour only after.
+
+    The horizon equals the wall hour: the run ends as soon as the walk + the
+    anchor resume are done, so the test asserts exactly that startup path."""
+    store = _drain_store(tmp_path, "fresh.db")
+    client = FakeClient(responses=[_decide_tool(f"c{i}") for i in range(1, 13)])
+    session = _drain_session(store, client)
+    channel = FakeChannel()
+    wall, h0 = 1_000_000.0, 18.666
+
+    async def driver():
+        await AsyncRuntime(
+            session, ProactiveSchedule.restore(SEED, store), channel,
+            store=store, timing=TIMING, seed=SEED, sleeper=no_wait,
+            time_scale=TimeScale(0.001), max_virtual_hours=h0,
+            anchor=RealTimeAnchor(epoch0_s=wall, t_h0=h0, tz="UTC"),
+            now=lambda: wall,
+        ).run()
+
+    assert session.is_first_boot() is True
+    asyncio.run(driver())
+    stamps = [float(r["t_h"]) for r in store.decisions_for_day(0)]
+    assert stamps, "the drained day left records"
+    assert stamps == sorted(stamps), "drained in order"
+    assert max(stamps) <= h0 + 1e-6, "only what real time has passed"
+    assert min(stamps) < 10.0, "the morning was lived, not skipped"
+    assert session.clock.now_h() >= h0, "the clock parks at the wall hour"
+    assert session.is_first_boot() is False
+    statuses = {i.id: i.status for i in store.list_agenda_items(day=0)}
+    assert "planned" not in statuses.values(), (
+        "nothing lingers 'planned' after its window was lived past"
+    )
+    store.close()
+
+
+def test_a_booted_store_is_not_a_first_boot(tmp_path):
+    """The startup gate: a store whose boundary check is on record keeps the
+    restart rule, so run() does not walk the day for it."""
+    store = booted(_drain_store(tmp_path, "restart.db"), t_h=17.5)
+    session = _drain_session(store, FakeClient(responses=["ok"]))
+    assert session.is_first_boot() is False
     store.close()

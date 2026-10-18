@@ -1653,6 +1653,15 @@ class Session(NegotiationMixin):
         for item in transition_past_windows(agenda, t_h, day):
             self.store.update_agenda_item_status(item.id, item.status)
 
+    def apply_agenda_window_transition(self, t_h: float) -> None:
+        """The first-boot walk's window transition, at the walked clock.
+
+        A live turn applies it in ``_chat``; the walk talks to no one, so it
+        applies it itself: every window the drain lived fully past resolves,
+        and nothing lingers 'planned' after its window (owner ruling
+        2026-10-18, VERBATIM "First boot drains the day")."""
+        self._transition_agenda_windows(self.clock.day(), t_h)
+
     def _load_card_memo(self) -> tuple[str | None, int | None]:
         """The card memo a fresh process starts from: ``(full text, day)``.
 
@@ -3064,8 +3073,16 @@ class Session(NegotiationMixin):
 
         The last check is persisted as a ``popup_boundary_check`` event, so a
         restart never re-enqueues a boundary but does replay every boundary
-        since — her day ran while nobody watched it. A first boot has no last
-        check: her life starts at the boot, and nothing before it is asked.
+        since — her day ran while nobody watched it.
+
+        A first boot has no last check: it baselines at the day's midnight and
+        the runtime walks the day's instants in order before going live (owner
+        ruling 2026-10-18, VERBATIM "First boot drains the day": the planned
+        activities are drained as if they happened at the time they were
+        planned for — boot -> planner at 00:00 -> fast forward through every
+        instant real time has passed -> decide -> repeat until the queue is
+        empty -> real time). There is no "nothing before the boot" rule; the
+        old note here was agent guidance and the owner overrode it.
 
         Each boundary is enqueued AT ITS OWN INSTANT, the batch sorted by
         it, so a replayed morning reaches the model in the order it happened,
@@ -3078,9 +3095,20 @@ class Session(NegotiationMixin):
         items = self.store.list_agenda_items(day=day)
         now = t_h
         if prev is None:
+            if not getattr(self, "_first_boot_walk", False):
+                self.store.log_event(day, now, "popup_boundary_check",
+                                     f"items={len(items)} first_boot")
+                return
+            # First boot under the runtime's walk (owner ruling 2026-10-18,
+            # VERBATIM "First boot drains the day"): baseline at the day's
+            # midnight, so the crossings between the midnight and now are the
+            # day that has to be drained. The walk moves the clock one instant
+            # at a time (AsyncRuntime._drain_first_boot).
+            prev = float(day) * 24.0
             self.store.log_event(day, now, "popup_boundary_check",
-                                 f"items={len(items)} first_boot")
-            return
+                                 f"items={len(items)} first_boot_walk")
+            if now <= prev:
+                return
         if now <= prev:
             return  # already checked at this instant: nothing new can cross
         crossed: list[tuple[float, dict]] = []
@@ -3118,6 +3146,22 @@ class Session(NegotiationMixin):
             if event.get("event") == "popup_boundary_check":
                 prev = float(event["t_h"])
         return prev
+
+    def is_first_boot(self) -> bool:
+        """True when no boundary check has ever run (a fresh store).
+
+        The runtime reads this at startup: a first boot drains the day from
+        its midnight before going live (owner ruling 2026-10-18, VERBATIM
+        "First boot drains the day"); a restart replays from the last check.
+        """
+        return self._last_boundary_check() is None
+
+    def mark_first_boot_walk(self) -> None:
+        """The runtime is draining a first boot: from here the day's boundaries
+        queue from the day's midnight instead of being skipped (owner ruling
+        2026-10-18, VERBATIM "First boot drains the day"). Only the runtime's
+        startup walk sets this; an ordinary first turn never does."""
+        self._first_boot_walk = True
 
     def _steer_user_message(self, steer: Steer, payload: dict, *,
                             day: int, t_h: float, drain: _SteerDrain) -> str:
