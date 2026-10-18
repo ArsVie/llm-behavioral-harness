@@ -612,10 +612,15 @@ def _check_stream(ctx: Ctx) -> list[Finding]:
              and str(r["content"] or "").startswith(
                  (_CARD_HEADER, *STATE_UPDATE_LEADS))]
     if len(cards) > _CARD_COPIES_WARN:
+        fulls = [i for i, r in enumerate(cards)
+                 if str(r["content"] or "").startswith(_CARD_HEADER)]
+        superseded = fulls[-1] if fulls else 0
         found.append(Finding(
             WARN, "superseded-state-cards",
-            f"{len(cards)} state cards are in the stream; {len(cards) - 1} "
-            "of them are superseded and still read as current",
+            f"{len(cards)} state card rows are in the record ({superseded} "
+            "superseded copies). A request carries the newest full card and the "
+            "updates after it — a cold prune drops the older cards — so this counts "
+            "the record, not the context load",
             [f"#{r['id']} t={float(r['t_h']):.2f} "
              f"{len(str(r['content'] or ''))} chars" for r in cards[:6]],
         ))
