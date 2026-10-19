@@ -106,7 +106,7 @@ const BODIES = {
       <div class="row b"><div class="seg cap"></div><div class="seg" data-act="notify">${ROD.mail}</div><div class="seg" data-act="debug">${ROD.info}</div></div>
     </div>
     <div class="bot"><div class="deck">
-      <div class="fx"><div>—</div><div data-act="write">—</div><div>—</div><div data-act="call">${handset("#e9e9e9")}</div><div>—</div><div data-act="hangup">${handset("#e9e9e9", 135)}</div></div>
+      <div class="fx"><div>·</div><div data-act="write">·</div><div>·</div><div data-act="call">${handset("#e9e9e9")}</div><div>·</div><div data-act="hangup">${handset("#e9e9e9", 135)}</div></div>
       ${pad(true)}</div><div class="mic"></div></div>` },
   silver: { cls: "ph-silver", tint: true, html: `
     <div class="ant"></div><div class="ear"></div>

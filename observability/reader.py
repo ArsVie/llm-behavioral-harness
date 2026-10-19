@@ -24,6 +24,7 @@ from observability.calls import (
     usage_payload,
 )
 from observability.db import (
+    ACTIVE_WINDOW_S,
     Deployment,
     RunRef,
     deployed_runs,
@@ -163,6 +164,7 @@ def run_summary(ref: RunRef, *, now: float, context_window: int,
             "wal_mtime": ref.wal_mtime,
             "idle_s": round(ref.idle_seconds(now), 1),
             "active": ref.is_active(now),
+            "active_window_s": ACTIVE_WINDOW_S,
             "process_up": pid is not None,
             "pid": pid,
             "model": head.get("model"),

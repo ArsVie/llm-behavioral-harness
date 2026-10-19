@@ -3,6 +3,9 @@
    never a round dot. */
 
 :root {
+  /* Calendar column heights in px; app.js reads these for label fitting. */
+  --cal-day-px: 470px;
+  --cal-week-px: 720px;
   --paper: #fdf9f5;
   --paper-2: #f7f1ec;
   --card: #ffffff;
@@ -727,7 +730,7 @@ pre.aside {
                font-size: 10.5px; font-weight: 600;
                color: var(--ink); text-align: center; }
 .cal-week .cal-gutter { flex: 0 0 38px; }
-.cal-week .cal-hours, .cal-week .cal-col { --cal-h: 720px; }
+.cal-week .cal-hours, .cal-week .cal-col { --cal-h: var(--cal-week-px); }
 .cal-week .cal-col.is-today { background-color: rgba(185, 167, 240, 0.14); }
 .cal-week .cal-col.is-future-day { opacity: 0.5; }
 .cal-week .cal-col[data-day] { cursor: pointer; }

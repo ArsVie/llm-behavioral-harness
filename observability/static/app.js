@@ -33,21 +33,21 @@ function el(tag, className, text) {
 }
 
 function fmtTokens(value) {
-  if (value === null || value === undefined) return "—";
+  if (value === null || value === undefined) return "n/a";
   const n = Number(value);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n)) return "n/a";
   if (Math.abs(n) < 1000) return String(Math.round(n));
   if (Math.abs(n) < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}K`;
   return `${(n / 1e6).toFixed(2)}M`;
 }
 
-// "~" says "estimate"; a part with no price on record says "—" and nothing else.
+// "~" says "estimate"; a part with no price on record says "n/a" and nothing else.
 function fmtEstimate(value) {
-  return value === null || value === undefined ? "—" : `~${fmtTokens(value)}`;
+  return value === null || value === undefined ? "n/a" : `~${fmtTokens(value)}`;
 }
 
 function fmtPct(value) {
-  return value === null || value === undefined ? "—" : `${Number(value).toFixed(1)}%`;
+  return value === null || value === undefined ? "n/a" : `${Number(value).toFixed(1)}%`;
 }
 
 async function getJSON(url) {
@@ -66,9 +66,9 @@ function setStat(id, value, stateName, foot) {
 /* Dollars small enough that two decimals round them to zero keep four
    decimals: a spend of a tenth of a cent reads as $0.0013, not $0.00. */
 function fmtMoney(value) {
-  if (value === null || value === undefined) return "—";
+  if (value === null || value === undefined) return "n/a";
   const n = Number(value);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n)) return "n/a";
   if (n === 0) return "$0";
   if (n < 0.01) return `$${Number(n.toFixed(4))}`;
   if (n < 1) return `$${n.toFixed(3)}`;
@@ -107,17 +107,16 @@ function renderRuns(payload) {
   line.title = `${payload.total} databases under ${payload.root}`
     + (scripts.length ? `; deployed by ${scripts.join(", ")}` : "")
     + (hidden > 0
-      ? ` — ${hidden} probe/experiment runs hidden (tick "probe runs" to list them)`
+      ? ` | ${hidden} probe/experiment runs hidden, tick "probe runs" to list them`
       : "");
 }
 
 /* The database has not been written to since this moment. Held as a local
    instant rather than the server's `idle_s`, so the age ticks on its own and
    survives a clock that disagrees with the server's. */
-const liveness = { anchor: 0, processUp: false, pid: null };
-
-//: Seconds of quiet after which a run is no longer "live" (db.ACTIVE_WINDOW_S).
-const ACTIVE_WINDOW_S = 180;
+/* window_s = seconds of quiet after which a run is no longer "live"; the
+   server sends db.ACTIVE_WINDOW_S with the summary, so the two never drift. */
+const liveness = { anchor: 0, processUp: false, pid: null, window_s: null };
 
 function ageText(seconds) {
   if (seconds < 60) return `wrote ${Math.max(0, Math.round(seconds))}s ago`;
@@ -131,7 +130,7 @@ function tickLiveness() {
   const chip = $("liveness");
   const idle = (Date.now() - liveness.anchor) / 1000;
   const wrote = ageText(idle);
-  if (idle <= ACTIVE_WINDOW_S && liveness.processUp) {
+  if (idle <= liveness.window_s && liveness.processUp) {
     chip.dataset.state = "live";
     chip.textContent = `live · ${wrote}`;
   } else if (liveness.processUp) {
@@ -153,6 +152,7 @@ function renderHeader(detail) {
   liveness.anchor = Date.now() - (Number(summary.idle_s) || 0) * 1000;
   liveness.processUp = Boolean(summary.process_up);
   liveness.pid = summary.pid;
+  liveness.window_s = Number(summary.active_window_s);
   tickLiveness();
   // No wall clock here: the reader has one, and the run's own times are on
   // every event and call row already. What the header owes is the DAY, which
@@ -199,7 +199,7 @@ function renderStats(detail) {
       : "provider-reported cached ÷ (cached + fresh)")
     + `: ${fmtTokens(usage.cached_tokens)} of ${fmtTokens(usage.prompt_tokens)} `
     + `prompt tokens over ${usage.calls} calls, ${usage.completion_tokens} out`
-    + (unpriced ? ` — ${unpriced} call(s) have no rate for their model` : "");
+    + (unpriced ? ` | ${unpriced} call(s) have no rate for their model` : "");
 
   // Calls and turns count the same activity at two grains — a turn costs
   // several calls — so they belong in one tile rather than two that invite
@@ -212,7 +212,7 @@ function renderStats(detail) {
   // "events" is the state_events table — the engine's own log — NOT the whole
   // Event flow card below, which mixes every kind. Name the rows they are.
   setStat("stat-events", String(detail.counters.state_events), "", "state rows");
-  $("stat-events").title = "rows in the run's state_events table — the engine's "
+  $("stat-events").title = "rows in the run's state_events table | the engine's "
     + "own log (day rollovers, boundary checks, settles, cache and parse notes); "
     + "the Event flow card below adds messages, calls, steers, decisions and more";
   const checks = detail.checks;
@@ -232,7 +232,7 @@ function renderContext(payload) {
   const ring = $("ring-fill");
   const circumference = 2 * Math.PI * 16;
   if (!payload.available) {
-    $("ring-percent").textContent = "—";
+    $("ring-percent").textContent = "n/a";
     ring.setAttribute("stroke-dasharray", `0 ${circumference}`);
     $("pressure-line").textContent = payload.reason || "context unavailable";
     $("pressure-sub").textContent = "";
@@ -242,8 +242,8 @@ function renderContext(payload) {
     document.querySelector(".ring").title = "";
     $("context-bar").replaceChildren();
     $("context-legend").replaceChildren();
-    $("system-parts").replaceChildren(el("li", "empty", "—"));
-    $("tool-list").replaceChildren(el("li", "empty", "—"));
+    $("system-parts").replaceChildren(el("li", "empty", "n/a"));
+    $("tool-list").replaceChildren(el("li", "empty", "n/a"));
     $("surface").replaceChildren();
     $("surface-foot").hidden = true;
     return;
@@ -260,7 +260,7 @@ function renderContext(payload) {
   // The window is the server's assumption, not the model's spec: say which,
   // with the flag that sets it, so "1.00M" never reads as a model fact.
   const windowNote = `window ${fmtTokens(window)} = the server's --context-window `
-    + "assumption (default 1,000,000); the model's own capacity is not on file";
+    + "assumption; the model's own capacity is not on file";
   $("pressure-line").title = windowNote;
   document.querySelector(".ring").title = windowNote;
   const anchor = payload.anchor;
@@ -286,7 +286,7 @@ function renderContext(payload) {
   // The system prompt, the tool schemas, then the conversation split by what
   // each message is: day plans, state cards, his messages, her replies…
   // A segment holding a part with no price on record (a tool menu this build
-  // does not hold) carries no number: it shows "—" and takes no width in the
+  // does not hold) carries no number: it shows "n/a" and takes no width in the
   // bar, because a guessed width would read as a measured share.
   const segments = payload.composition;
   const total = segments.reduce((sum, seg) => sum + (seg.tokens || 0), 0) || 1;
@@ -393,10 +393,10 @@ function renderContext(payload) {
         : "not byte-identical to the call before";
     } else {
       mark.title = state === "cached"
-        ? "inside the provider's cached prefix — served from cache"
+        ? "inside the provider's cached prefix"
         : state === "partial"
           ? "the provider's cache boundary cuts this message: its head was cached, its tail billed fresh"
-          : "billed fresh — after the provider's cached prefix";
+          : "billed fresh";
     }
     right.append(mark, el("span", "tokens", fmtEstimate(node.priced_tokens)));
     row.append(name, right);
@@ -449,13 +449,16 @@ function renderCalls(calls, selectedId) {
       el("td", null, fmtPct(call.prefix_share_pct)),
       el("td", null, fmtTokens(call.completion_tokens)),
       (() => {
+        // The server classifies the verdict; the styling and short form key
+        // off its code, never off the sentence's wording.
+        const code = call.verdict_code || "";
         const text = call.verdict || (call.system_stable === false ? "stable prefix changed" : "");
         // The column is narrow on a half-width card: an expiry shows as its
         // idle gap ("idle 8.0h"), the whole verdict rides the hover.
-        const expired = text.match(/^cache expired after ([\d.]+) h idle/);
-        const quiet = expired || text.startsWith("fork, not cached");
+        const expired = code === "cache_expired";
+        const quiet = expired || code === "fork_not_cached";
         const cell = el("td", quiet ? "note expired" : "note",
-          expired ? `idle ${expired[1]}h` : text);
+          expired ? `idle ${(call.verdict_idle_h ?? 0).toFixed(1)}h` : text);
         if (text) cell.title = text;
         return cell;
       })(),
@@ -532,7 +535,7 @@ function renderFocus() {
   const name = call ? `call #${call.id} · ${call.role}` : "no calls yet";
   $("context-call").textContent = name;
   $("surface-note").textContent = call
-    ? `${name} — every message it carried, newest → oldest` : name;
+    ? `${name} | every message it carried, newest → oldest` : name;
 }
 
 async function loadFocusContext() {
@@ -653,8 +656,8 @@ function renderKindLegend(events) {
     if (hiddenKinds.has(kind)) toggle.dataset.off = "1";
     toggle.append(el("span", "sq"), el("span", null, kind), el("span", "n", n));
     toggle.title = hiddenKinds.has(kind)
-      ? `${kind} rows are hidden — click to show them`
-      : `${n} ${kind} row(s) — click to hide them`;
+      ? `${kind} rows are hidden | click to show them`
+      : `${n} ${kind} row(s) | click to hide them`;
     toggle.addEventListener("click", () => {
       if (hiddenKinds.has(kind)) hiddenKinds.delete(kind);
       else hiddenKinds.add(kind);
@@ -712,7 +715,7 @@ function setTailChip(on) {
   chip.textContent = on ? "live tail on" : "tail off";
   chip.title = on
     ? "live: events appear as the run records them; the strip follows the newest card while you are at its right edge"
-    : "paused — press Refresh to catch up";
+    : "paused | press Refresh to catch up";
 }
 
 /* ----------------------------------------------------------------- drawer */
@@ -764,7 +767,7 @@ function callHeadNodes(detail) {
   const hit = call.cache_hit_pct;
   // Exact here: the ledger rounds to 3.7K because it is a column of nine, and
   // this drawer is where the reader came for the number itself.
-  const exact = (value) => (value === null || value === undefined ? "—"
+  const exact = (value) => (value === null || value === undefined ? "n/a"
     : Number(value).toLocaleString());
   tile("prompt", exact(call.prompt_tokens), `${exact(call.cached_tokens)} cached`);
   tile("cache hit", fmtPct(hit), "",
@@ -810,7 +813,7 @@ function envelopeNodes(detail) {
   const envelope = detail.envelope;
   nodes.push(el("h3", null, "System prompt"));
   nodes.push(el("pre", null, envelope.system || ""));
-  nodes.push(el("h3", null, `Tool schemas — ${detail.tools_source}`));
+  nodes.push(el("h3", null, `Tool schemas | ${detail.tools_source}`));
   // Two shapes reach here: the OpenAI {type, function} wrapper the call's
   // own wire dump holds, and the plain Hermes schema ({name, ...}) of this
   // build's menu. Each schema renders as sent.
@@ -848,14 +851,14 @@ function envelopeNodes(detail) {
   const decision = detail.decision;
   if (decision) {
     nodes.push(el("h3", null, ["Verdict", decision.kind, decision.event_label,
-      decision.state_label].filter(Boolean).join(" — ")));
+      decision.state_label].filter(Boolean).join(" · ")));
     nodes.push(el("pre", null, decision.verdict
       ? JSON.stringify(decision.verdict, null, 2)
       : "the record kept no parsed verdict"));
     nodes.push(el("p", "sub",
       `answered as a ${decision.transport || "?"} tool call`
       + (decision.reask ? " · after a bounded re-ask" : "")
-      + " — its tool_call and result appear in the NEXT call's messages, "
+      + " | its tool_call and result appear in the NEXT call's messages, "
       + "which is where the model reads them back"));
   }
   if (detail.response || !decision) {
@@ -925,11 +928,11 @@ function modeSwitch() {
 function bytesNodes() {
   const file = dumpFor(drawerCall.id);
   if (!file) {
-    return [el("p", "sub", "no wire dump kept for this call — "
+    return [el("p", "sub", "no wire dump kept for this call | "
       + "HARNESS_WIRE_DUMP was off, or the directory was cleared")];
   }
   const nodes = [el("p", "sub", `${file.name} · ${Math.round(file.size / 1024)} KB`
-    + " — the request body exactly as it went out")];
+    + " | the request body exactly as it went out")];
   // Adjacent calls share almost everything, so the diff that says something
   // is against the call before this one.
   const index = wireState.files.indexOf(file);
@@ -953,7 +956,7 @@ function renderCallDrawer() {
   if (drawerCall.mode === "bytes") nodes.push(...bytesNodes());
   else if (drawerCall.detail) nodes.push(...envelopeNodes(drawerCall.detail));
   else nodes.push(el("p", "sub", "loading…"));
-  showDrawer(`Call #${drawerCall.id} — what the model saw`, nodes);
+  showDrawer(`Call #${drawerCall.id} | what the model saw`, nodes);
 }
 
 /* -------------------------------------------------------------------- wire */
@@ -1049,17 +1052,25 @@ const PANELS = [
 /* One line per panel, in the app's own voice: a chart the reader has to
    decode from the project's vocabulary has already failed. */
 const PANEL_NOTE = {
-  mood: "her mood each day, on the phase she was in — the dashed line is her 7-day trend",
-  rhythm: "her energy across the day, one curve per cycle phase lived, with each reach-out at its hour on its day's curve",
-  contact: "one mark per message, at its hour — you wrote, she replied, or she reached out first",
+  // The mood trend's window comes from the payload, never a literal here.
+  mood: (view) => "her mood each day, on the phase she was in | the dashed "
+    + `line is her ${(view && view.mood_series && view.mood_series.window) || 7}-day trend`,
+  rhythm: () => "her energy across the day, one curve per cycle phase lived, with each reach-out at its hour on its day's curve",
+  contact: () => "one mark per message, at its hour | you wrote, she replied, or she reached out first",
 };
 
 const WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
 
-//: The calendar columns' pixel heights, matching app.css (--cal-h), so a
-//: block's on-screen size decides whether its label fits.
-const DAY_PX = 470;
-const WEEK_PX = 720;
+/* The calendar columns' pixel heights live in app.css (--cal-day-px and
+   --cal-week-px); the label-fit math reads them from there, so the two can
+   never drift apart. The fallbacks are the values the math shipped with. */
+const CSS_PX = (name, fallback) => {
+  const value = parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue(name));
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+const DAY_PX = CSS_PX("--cal-day-px", 470);
+const WEEK_PX = CSS_PX("--cal-week-px", 720);
 
 function hourText(hour) {
   const h = Math.max(0, Math.floor(hour));
@@ -1226,7 +1237,8 @@ function renderPanel() {
       String(button.dataset.panel === study.panel));
   }
   if (!study.view) return;
-  host.append(el("p", "panel-sub", PANEL_NOTE[study.panel] || ""));
+  const note = PANEL_NOTE[study.panel];
+  host.append(el("p", "panel-sub", note ? note(study.view) : ""));
   if (study.panel === "rhythm") host.append(rhythmChart(study.view));
   else if (study.panel === "contact") host.append(contactChart(study.view));
   else host.append(moodChart(study.view));
@@ -1357,7 +1369,7 @@ function dayChart(view) {
       : message.role === "user" ? "you" : "her";
     const mark = el("span", `cal-mark ${kind}`);
     mark.style.top = `${(message.hour / 24) * 100}%`;
-    attachTip(mark, `${hourText(message.hour)} — ${kind === "you" ? "you wrote"
+    attachTip(mark, `${hourText(message.hour)} | ${kind === "you" ? "you wrote"
       : kind === "her" ? "she replied" : "she reached out"}`);
     marks.append(mark);
   }
@@ -1845,7 +1857,7 @@ function moodChart(view) {
     const at = slot(index) + (event.hour / 24) * (100 / n);
     const mark = el("span", `ev${event.fired ? "" : " held"}`);
     mark.style.left = `${at}%`;
-    attachTip(mark, `${dayLabel(event.day)} · ${hourText(event.hour)} — ` +
+    attachTip(mark, `${dayLabel(event.day)} · ${hourText(event.hour)} | ` +
       `${event.fired ? "reached out" : "held back"}` +
       (event.reason ? `\n${event.reason}` : "") +
       (event.hook ? `\n${event.hook}` : ""));
@@ -1995,7 +2007,7 @@ function contactChart(view) {
         block.style.left = `${(hour / 24) * 100}%`;
         block.style.width = `${100 / 24}%`;
         block.style.opacity = String(0.15 + 0.75 * (total / peak));
-        attachTip(block, `${dayLabel(day)} · ${hourText(hour)} — ` +
+        attachTip(block, `${dayLabel(day)} · ${hourText(hour)} | ` +
           `${plural(total, "message")}`);
         row.append(block);
       });
@@ -2010,7 +2022,7 @@ function contactChart(view) {
         band.style.left = `${(from / 24) * 100}%`;
         band.style.width = `${Math.max(0.6, ((to - from) / 24) * 100)}%`;
         attachTip(band, `${dayLabel(day)} · ${hourText(talk.from)}–` +
-          `${hourText(talk.to)} — ${plural(talk.turns, "turn")} together`);
+          `${hourText(talk.to)} | ${plural(talk.turns, "turn")} together`);
         row.append(band);
       }
       for (const [markDay, hour, kind] of view.panels.marks) {
@@ -2022,7 +2034,7 @@ function contactChart(view) {
         // keep the centre so her decisions never hide inside a cluster.
         const nudge = kind === 0 ? -3 : kind === 1 ? 3 : 0;
         mark.style.left = `calc(${(hour / 24) * 100}% + ${nudge}px)`;
-        attachTip(mark, `${dayLabel(day)} · ${hourText(hour)} — ` +
+        attachTip(mark, `${dayLabel(day)} · ${hourText(hour)} | ` +
           `${kind === 0 ? "you wrote" : kind === 1 ? "she replied"
             : "she reached out"}`);
         row.append(mark);

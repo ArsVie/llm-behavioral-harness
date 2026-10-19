@@ -242,7 +242,7 @@ def from_schedule(anchor: Any, rows: Iterable[dict[str, Any]]) -> list[Event]:
         caused = row.get("caused_by")
         planned = float(row.get("t_h") or 0.0)
         fired = row.get("fired_t_h")
-        detail = f"{row.get('reason')} — {status}"
+        detail = f"{row.get('reason')} | {status}"
         if fired is not None:
             detail += f" at t_h {float(fired):.2f}"
         if caused:

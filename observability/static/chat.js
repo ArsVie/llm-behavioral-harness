@@ -382,6 +382,7 @@ async function pollState() {
   applyPresence(s.presence);
   hold = s.typing ? s.hold_after : null;
   $("typing").textContent = s.typing ? "Lily is typing…" : "";
+  if (Number.isFinite(s.photos_max)) PHOTOS_MAX = s.photos_max;
   const seqs = s.notes.map((n) => n.seq);
   if (noteSeq === null) noteSeq = Math.max(0, ...seqs);      // older notes are not replayed
   for (const n of s.notes) if (n.seq > noteSeq) { note(n.text); noteSeq = n.seq; }
@@ -446,8 +447,9 @@ async function post(path, body) {
 }
 
 // Photos ride the next send: picked, pasted, or dropped on the conversation.
-// The bot stores and shrinks them (harness.images); four per message at most.
-const PHOTOS_MAX = 4;
+// The bot stores and shrinks them (harness.images); the cap is the web
+// channel's own PHOTOS_MAX, read off /api/chat/state at the first poll.
+let PHOTOS_MAX = 4;
 let attached = [];          // { file, url }
 
 function paintTray() {

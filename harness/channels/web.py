@@ -19,7 +19,7 @@ API (127.0.0.1 only, JSON):
                        (photos optional, up to ``PHOTOS_MAX``, data URLs accepted;
                        a message needs text or a photo)
     POST /web/command  {"name": "call", "args": ""} -> 202 {"ok": true}
-    GET  /web/state                               -> {"typing", "hold_after", "seq", "notes", "presence"}
+    GET  /web/state                               -> {"typing", "hold_after", "seq", "notes", "photos_max", "presence"}
 
 Interface:
     WebChannel(port=None, bind="127.0.0.1", watermark=None, presence=None)
@@ -145,6 +145,7 @@ class WebChannel:
         with self._lock:
             return {"typing": self._typing > 0, "hold_after": self._hold_after,
                     "seq": self._seq, "notes": list(self._notes),
+                    "photos_max": PHOTOS_MAX,
                     "presence": self.presence() if self.presence is not None else None}
 
     def _submit(self, coro) -> None:

@@ -27,8 +27,8 @@
 
       <div class="topbar-controls">
         <span class="chip" id="liveness" data-state="unknown">checking</span>
-        <span class="chip chip-quiet" id="day-chip">&mdash;</span>
-        <span class="chip chip-quiet" id="model-chip">&mdash;</span>
+        <span class="chip chip-quiet" id="day-chip">n/a</span>
+        <span class="chip chip-quiet" id="model-chip">n/a</span>
         <select id="run-picker" aria-label="Active bot"></select>
         <label class="check" title="Experiment and probe databases are hidden by default">
           <input type="checkbox" id="show-all"> probe runs
@@ -43,10 +43,10 @@
          card, so a tile that merely re-totals one was folded into the tile
          it qualifies. -->
     <div class="statsline" aria-label="Run statistics">
-      <div class="stat" id="stat-spend"><span class="stat-label">spend &middot; cache hit</span><span class="stat-value">&mdash;</span><span class="stat-foot"></span></div>
-      <div class="stat" id="stat-calls"><span class="stat-label">calls</span><span class="stat-value">&mdash;</span><span class="stat-foot"></span></div>
-      <div class="stat" id="stat-events"><span class="stat-label">events</span><span class="stat-value">&mdash;</span><span class="stat-foot"></span></div>
-      <div class="stat stat-click" id="stat-checks"><span class="stat-label">invariants</span><span class="stat-value">&mdash;</span><span class="stat-foot"></span></div>
+      <div class="stat" id="stat-spend"><span class="stat-label">spend &middot; cache hit</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
+      <div class="stat" id="stat-calls"><span class="stat-label">calls</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
+      <div class="stat" id="stat-events"><span class="stat-label">events</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
+      <div class="stat stat-click" id="stat-checks"><span class="stat-label">invariants</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
     </div>
   </header>
 
@@ -83,7 +83,7 @@
     <section class="card context-card">
       <div class="card-head">
         <h2>Context window</h2>
-        <span class="hint" id="context-call">&mdash;</span>
+        <span class="hint" id="context-call">n/a</span>
       </div>
 
       <div class="meter">
@@ -92,7 +92,7 @@
             <circle class="ring-track" cx="21" cy="21" r="16"></circle>
             <circle class="ring-fill" id="ring-fill" cx="21" cy="21" r="16"></circle>
           </svg>
-          <div class="ring-center"><strong id="ring-percent">&mdash;</strong><span>used</span></div>
+          <div class="ring-center"><strong id="ring-percent">n/a</strong><span>used</span></div>
         </div>
         <div class="meter-figures">
           <p class="big" id="pressure-line">no model call yet</p>
@@ -103,10 +103,10 @@
       </div>
 
       <h3>System prompt blocks</h3>
-      <ul class="list dense" id="system-parts"><li class="empty">&mdash;</li></ul>
+      <ul class="list dense" id="system-parts"><li class="empty">n/a</li></ul>
 
       <h3>Tool schemas <span class="hint" id="tools-source"></span></h3>
-      <ul class="list dense" id="tool-list"><li class="empty">&mdash;</li></ul>
+      <ul class="list dense" id="tool-list"><li class="empty">n/a</li></ul>
     </section>
 
     <!-- Every call as a ledger, and one call's messages in order. The bytes
@@ -125,10 +125,10 @@
           <table class="table" id="calls-table">
             <thead>
               <tr><th>#</th><th>when</th>
-                  <th title="which leg of the turn made the call — the chat reply, a pop-up decision, or a metered auxiliary — and its lane">leg</th>
+                  <th title="which leg of the turn made the call and its lane | chat reply, a pop-up decision, or metered auxiliary">leg</th>
                   <th>prompt</th><th>cached</th>
                   <th title="the provider's billed cache hit for this call: cached ÷ prompt tokens">hit</th>
-                  <th title="leading bytes shared with the call before it, in provider order — system block, tool schemas, conversation. A tool-menu difference breaks the prefix at the schemas; high shared with low hit means the prefix was reused but not billed as cached">shared</th>
+                  <th title="leading bytes shared with the call before it, in provider order: system block, tool schemas, conversation. A tool-menu difference breaks the prefix at the schemas; high shared with low hit means the prefix was reused but not billed as cached">shared</th>
                   <th>out</th><th>note</th></tr>
             </thead>
             <tbody></tbody>

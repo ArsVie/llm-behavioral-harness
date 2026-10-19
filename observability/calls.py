@@ -97,8 +97,10 @@ def _annotate(rows_in: list[dict[str, Any]],
         fraction = 0.0
         system_stable: bool | None = None
         verdict = ""
+        verdict_code = ""
         if envelope is None:
             verdict = "no persisted envelope"
+            verdict_code = "no_envelope"
         elif previous is not None:
             fraction, system_stable, break_at = provider_prefix_share(previous, envelope)
             prompt = int(row.get("prompt_tokens") or 0)
@@ -108,26 +110,32 @@ def _annotate(rows_in: list[dict[str, Any]],
             missed = bool(prompt) and fraction >= CACHE_FLOOR and hit < CACHE_FLOOR
             if not system_stable or break_at == "system":
                 verdict = "stable prefix CHANGED"
+                verdict_code = "stable_prefix_changed"
             elif break_at == "tools":
                 verdict = "tool menu differs from the previous call"
+                verdict_code = "tool_menu_changed"
             elif not fork and at < kept:
                 # An already-sent message was edited, dropped or reordered.
                 verdict = f"history rewritten at message {at}"
+                verdict_code = "history_rewritten"
                 note = rebuild_note(rebuilds, previous_t or 0.0,
                                     float(row.get("t_h") or 0.0))
                 if note:
                     # Sanctioned: the prune/compaction is the rewrite.
-                    verdict = f"{verdict} — {note}"
+                    verdict = f"{verdict} | {note}"
             elif missed:
                 idle = float(row.get("t_h") or 0.0) - (previous_t or 0.0)
                 if idle >= CACHE_TTL_H:
                     verdict = f"cache expired after {idle:.1f} h idle"
+                    verdict_code = "cache_expired"
+                    row["verdict_idle_h"] = round(idle, 1)
                 else:
                     # A fork is not a stream extension, so the cache check
                     # does not hold it to the append-only rule; a miss here is
                     # the provider's (the gateway can route a fork to a backend
                     # without the prefix: #52 missed 5 s after #51 hit 86%).
                     verdict = "fork, not cached" if fork else "prefix shared but not cached"
+                    verdict_code = "fork_not_cached" if fork else "prefix_not_cached"
             elif (prompt and previous_prompt and not fork and at >= kept
                   and hit >= CACHE_FLOOR
                   and previous_role == "chat"
@@ -143,9 +151,11 @@ def _annotate(rows_in: list[dict[str, Any]],
                 if cached <= expected - 128:
                     verdict = (f"re-billed {expected - cached:,} tokens past "
                                f"the block floor")
+                    verdict_code = "rebilled"
         row["prefix_share_pct"] = round(fraction * 100.0, 1) if previous is not None else None
         row["system_stable"] = system_stable
         row["verdict"] = verdict
+        row["verdict_code"] = verdict_code
         if envelope is not None and not fork:
             previous = envelope
             previous_t = float(row.get("t_h") or 0.0)
@@ -200,6 +210,8 @@ def call_payload(row: dict[str, Any], anchor: Any) -> dict[str, Any]:
         "prefix_share_pct": row.get("prefix_share_pct"),
         "system_stable": row.get("system_stable"),
         "verdict": row.get("verdict") or "",
+        "verdict_code": row.get("verdict_code") or "",
+        "verdict_idle_h": row.get("verdict_idle_h"),
         "has_envelope": row.get("repro_json") is not None,
         "tool_calls": list(meta.get("tool_calls") or []),
         "reasoning_chars": len(str(meta.get("reasoning") or "")),
@@ -233,10 +245,10 @@ def tool_schemas_for(row: dict[str, Any] | None,
                                            envelope_of(row))
         if found:
             if tools:
-                return tools, f"the call's wire dump — {len(tools)} schemas as sent"
-            return [], "the call's wire dump — no tool menu on it"
-    return list(TOOL_SCHEMAS), (f"this build's menu — {len(TOOL_SCHEMAS)} schemas "
-                                "from harness/tools.py; no wire dump for this call")
+                return tools, f"the call's wire dump | {len(tools)} schemas as sent"
+            return [], "the call's wire dump | no tool menu on it"
+    return list(TOOL_SCHEMAS), (f"no wire dump | this build's menu, "
+                                f"{len(TOOL_SCHEMAS)} schemas from harness/tools.py")
 
 
 def usage_of(row: dict[str, Any]) -> dict[str, Any]:
