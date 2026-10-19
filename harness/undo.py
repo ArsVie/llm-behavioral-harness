@@ -32,15 +32,25 @@ What "after" means, per table:
 - ``memory_sessions`` / ``memory_session_summaries`` / ``memory_episodes``:
   started or created at or after the frontier instant; episode sources of
   removed turns.
-Kept on purpose (listed in the plan): ``llm_calls``, ``judgements``,
-``schedule_events`` (armed wakes), ``agenda_items``, ``tool_records``, and
-the wire dumps on disk.
+- ``llm_calls``: the removed span's calls (``t_h`` past the frontier AND
+  ``called_at`` at or before the plan). A ledger that lists requests from a
+  thread nobody can reach is noise, not audit; the rows are dumped to
+  ``removed-rows.jsonl`` like every other removal.
+- the wire dumps of that span are MOVED into the archive (``wire/`` beside the
+  db copy, index rewritten on both sides). The boundary is the newest KEPT
+  call, not the frontier's ``sent_at``: a turn's decide leg is written seconds
+  before its reply lands and belongs to the exchange that stays.
+- the presence mode is restored to the one the frontier had (kv only — a flip
+  row would read as a flip happening now).
+Kept on purpose (listed in the plan): ``judgements``, ``schedule_events``
+(armed wakes), ``agenda_items``, ``tool_records``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -48,7 +58,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from harness.prompts import PRESENCE_END_OPENER, PRESENCE_START_OPENER
 from harness.reset import active_writer
+from harness.store import SQLiteStore
 
 __all__ = [
     "UndoPlan",
@@ -74,8 +86,36 @@ _PK = {
 }
 
 #: Tables this tool never touches, noted in the plan.
-_KEPT = ("llm_calls", "judgements", "schedule_events", "agenda_items",
-         "tool_records")
+_KEPT = ("judgements", "schedule_events", "agenda_items", "tool_records")
+
+#: Presence kv key + modes (``Session.PRESENCE_KEY``); the flip rows carry
+#: these openers (``harness.prompts``).
+_PRESENCE_KEY = "life.presence"
+_PRESENCE_APART = "apart"
+_PRESENCE_TOGETHER = "together"
+
+
+def _frontier_presence(conn: sqlite3.Connection, keep_id: int) -> str:
+    """The presence mode the frontier had: its newest flip row, else apart.
+
+    Every /here or /leave writes a flip row into the stream, so the newest row
+    at or before the frontier IS the mode the customer of the rewind expects
+    to come back to.
+    """
+    mode = _PRESENCE_APART
+    try:
+        rows = conn.execute(
+            "select content from messages where id <= ? and role = 'system' "
+            "order by id", (keep_id,)).fetchall()
+    except sqlite3.DatabaseError:
+        return mode
+    for row in rows:
+        text = (row[0] or "")
+        if text.startswith(PRESENCE_START_OPENER):
+            mode = _PRESENCE_TOGETHER
+        elif text.startswith(PRESENCE_END_OPENER):
+            mode = _PRESENCE_APART
+    return mode
 
 
 class UndoRefused(RuntimeError):
@@ -91,6 +131,11 @@ class UndoPlan:
     notes: list[str] = field(default_factory=list)
     writer: str | None = None
     archive_dir: Path | None = None
+    wire_dir: Path | None = None
+    wire_moves: list[dict[str, Any]] = field(default_factory=list)
+    calls_cut_ts: float | None = None
+    presence_from: str | None = None
+    presence_to: str | None = None
 
     @property
     def total_rows(self) -> int:
@@ -230,6 +275,40 @@ def plan_undo(
                 f"select * from memory_episode_sources where turn_id in "
                 f"({marks})", tuple(t["id"] for t in turns))
 
+        # Telemetry of the removed span goes with it (owner, 2026-10-18: a
+        # ledger or wire tab listing requests from a thread nobody can reach
+        # is noise, not audit). The window is closed at PLAN time: a call that
+        # lands between the plan and the apply belongs to the live state.
+        now = datetime.now().timestamp()
+        if "llm_calls" in tables:
+            cap("llm_calls",
+                "select * from llm_calls where t_h > ? and called_at <= ? "
+                "order by id", (f_t, now))
+        boundary = conn.execute(
+            "select max(called_at) from llm_calls where t_h <= ?",
+            (f_t,)).fetchone()[0]
+        plan.calls_cut_ts = float(boundary) if boundary is not None else None
+        wire_dir = db.parent / "wire"
+        if wire_dir.is_dir():
+            try:
+                entries = [json.loads(line) for line in
+                           (wire_dir / "index.jsonl").read_text(
+                               encoding="utf-8").splitlines() if line.strip()]
+            except (OSError, ValueError):
+                entries = []
+            for row in entries:
+                ts = float(row.get("ts") or 0)
+                after_kept = plan.calls_cut_ts is None or ts > plan.calls_cut_ts
+                if after_kept and ts <= now:
+                    plan.wire_moves.append(row)
+            if plan.wire_moves:
+                plan.wire_dir = wire_dir
+        if "kv_store" in tables:
+            current = conn.execute("select value from kv_store where key = ?",
+                                   (_PRESENCE_KEY,)).fetchone()
+            plan.presence_from = current[0] if current else None
+            plan.presence_to = _frontier_presence(conn, keep_id)
+
         kept = [t for t in _KEPT if t in tables]
         if kept:
             plan.notes.append("kept on purpose: " + ", ".join(kept)
@@ -293,7 +372,41 @@ def apply_undo(plan: UndoPlan, *, force: bool = False) -> dict[str, Any]:
                 deleted[table] = len(rows)
     finally:
         conn.close()
-    return {"archive_dir": str(plan.archive_dir), "deleted": deleted}
+
+    wire_moved = 0
+    if plan.wire_moves and plan.wire_dir is not None:
+        dest = plan.archive_dir / "wire"
+        dest.mkdir(exist_ok=True)
+        moved = {str(row.get("file")) for row in plan.wire_moves}
+        try:
+            entries = [json.loads(line) for line in
+                       (plan.wire_dir / "index.jsonl").read_text(
+                           encoding="utf-8").splitlines() if line.strip()]
+        except (OSError, ValueError):
+            entries = []
+        for row in plan.wire_moves:
+            src = plan.wire_dir / str(row.get("file"))
+            try:
+                if src.exists():
+                    shutil.move(str(src), str(dest / src.name))
+                    wire_moved += 1
+            except OSError:  # a dump that cannot move must not fail the rewind
+                continue
+        (dest / "index.jsonl").write_text(
+            "".join(json.dumps(r, default=str) + "\n" for r in plan.wire_moves),
+            encoding="utf-8")
+        (plan.wire_dir / "index.jsonl").write_text(
+            "".join(json.dumps(r, default=str) + "\n"
+                    for r in entries if str(r.get("file")) not in moved),
+            encoding="utf-8")
+
+    presence_set = None
+    if plan.presence_to and plan.presence_from != plan.presence_to:
+        SQLiteStore(plan.db).set_kv(_PRESENCE_KEY, plan.presence_to)
+        presence_set = plan.presence_to
+
+    return {"archive_dir": str(plan.archive_dir), "deleted": deleted,
+            "wire_moved": wire_moved, "presence": presence_set}
 
 
 def render_plan(plan: UndoPlan) -> str:
@@ -314,11 +427,20 @@ def render_plan(plan: UndoPlan) -> str:
             first = rows[0]
             sample = (str(first.get("content", "")) or
                       str(first.get("summary", "")) or
-                      str(first.get("event", "")))[:44]
+                      str(first.get("event", "")) or
+                      str(first.get("response", "")) or
+                      str(first.get("role", "")))[:44]
             lines.append(f"  {table:<26} {len(rows):>4}  e.g. {sample}")
     else:
         lines.append("rows to remove: none (the frontier is already the "
                      "last message)")
+    if plan.wire_moves:
+        lines.append(f"  {'wire dumps (moved)':<26} {len(plan.wire_moves):>4}"
+                     "  e.g. into the archive, index rewritten")
+    if plan.presence_to is not None and plan.presence_from != plan.presence_to:
+        lines.append(f"  {'presence (kv)':<26} {1:>4}  e.g. "
+                     f"{plan.presence_from} -> {plan.presence_to} "
+                     "(the mode the frontier had)")
     for note in plan.notes:
         lines.append(f"note: {note}")
     if plan.writer:
@@ -334,6 +456,10 @@ def render_result(report: dict[str, Any]) -> str:
     lines = ["undone. removed rows:"]
     for table, n in sorted(report["deleted"].items()):
         lines.append(f"  {table:<26} {n:>4}")
+    if report.get("wire_moved"):
+        lines.append(f"  {'wire dumps moved':<26} {report['wire_moved']:>4}")
+    if report.get("presence"):
+        lines.append(f"  presence restored to         {report['presence']}")
     lines.append(f"archive (copy + removed-rows.jsonl): {report['archive_dir']}")
     return "\n".join(lines)
 
