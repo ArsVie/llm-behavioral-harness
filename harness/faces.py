@@ -75,14 +75,23 @@ FACE_INSTRUCTION = (
 #: The fallback's assistant prefix after her reply.
 FALLBACK_PREFIX = "\n\nSprite:"
 
-_LEAD = re.compile(r"^\s*[`*]*\[\s*([A-Za-z]+)\s*(?::\s*([A-Za-z][A-Za-z0-9_-]*)\s*)?\][`*]*[ \t]*\n?[ \t]*")
+#: An article she sometimes slips in front of the name: on 2026-10-18 the live
+#: run wrote ``[a soft]`` for every later-paragraph tag (3 of 3), and since no
+#: pattern matched, the tag leaked to him as visible text. Tolerated on the
+#: LEAD and line patterns so the tag still cuts and still picks the face; a
+#: name that is not a face stays her text either way.
+_ARTICLE = r"(?:(?:a|an|the)\s+)?"
+_LEAD = re.compile(
+    r"^\s*[`*]*\[\s*" + _ARTICLE
+    + r"([A-Za-z]+)\s*(?::\s*([A-Za-z][A-Za-z0-9_-]*)\s*)?\][`*]*[ \t]*\n?[ \t]*")
 #: A tag opening any later line: she often gives each paragraph, which goes
 #: out as its own message, a face of its own (41 of 60 replies on the live
 #: run, 2026-09-30). Modifiers riding a line-opening face tag are cut with
 #: it; a line opening with a bare modifier is cut by ``_LINE_MOD``.
 _MOD_BODY = r"(?:blush(?::\s*(?:off|light|strong)\s*)?|bg\s*:\s*[A-Za-z][A-Za-z0-9_-]*)"
 _MOD_TAIL = rf"(?:\[\s*{_MOD_BODY}\s*\][`*]*[ \t]*)*"
-_LINE_TAG = re.compile(r"(?m)^[ \t]*[`*]*\[\s*([A-Za-z]+)\s*\][`*]*[ \t]*" + _MOD_TAIL)
+_LINE_TAG = re.compile(r"(?m)^[ \t]*[`*]*\[\s*" + _ARTICLE
+                       + r"([A-Za-z]+)\s*\][`*]*[ \t]*" + _MOD_TAIL)
 _LINE_MOD = re.compile(rf"(?m)^[ \t]*[`*]*\[\s*{_MOD_BODY}\s*\][`*]*[ \t]*")
 _PARAGRAPH = re.compile(r"\n\s*\n")
 _NAME = re.compile(r"[A-Za-z]+")
@@ -196,10 +205,15 @@ def paragraph_faces(text: str) -> list[tuple[str | None, str]]:
 
 
 def face_from_continuation(text: str) -> str | None:
-    """The name a ``Sprite:`` continuation wrote (`` smug``, ``[pout]``...)."""
-    m = _NAME.search(text or "")
-    name = m.group(0).lower() if m else None
-    return name if name in NAMES else None
+    """The name a ``Sprite:`` continuation wrote (`` smug``, ``[pout]``...).
+
+    The first KNOWN name it writes, so an article in front of the pick
+    (``a soft``) does not hide it."""
+    for m in _NAME.finditer(text or ""):
+        name = m.group(0).lower()
+        if name in NAMES:
+            return name
+    return None
 
 
 _MOD_COMPACT = re.compile(
