@@ -43,6 +43,11 @@ SEED = 4242
     ("Oh, [smug] later.", None, "Oh, [smug] later."),      # only the lead counts
     ("No tag at all.", None, "No tag at all."),
     ("", None, ""),
+    # an article inside the brackets is still her tag (live run, 2026-10-18)
+    ("[a soft] you keep replying though.", "soft", "you keep replying though."),
+    ("[an annoyed] whatever.", "annoyed", "whatever."),
+    ("[the smug] obviously.", "smug", "obviously."),
+    ("[a sigh] Whatever.", None, "[a sigh] Whatever."),    # article + not a face
 ])
 def test_split_face(text, face, rest):
     assert split_face(text) == (face, rest)
@@ -58,6 +63,8 @@ def test_with_face_round_trips():
 @pytest.mark.parametrize("text, face", [
     (" smug", "smug"), ("smug", "smug"), (" [pout]", "pout"), (" Flustered", "flustered"),
     (" sigh", None), ("", None), ("Let me think about", None),
+    # the first KNOWN name: an article in front of the pick does not hide it
+    ("a soft", "soft"), ("the pout", "pout"), ("a sigh", None),
 ])
 def test_face_from_continuation(text, face):
     assert face_from_continuation(text) == face
@@ -75,6 +82,14 @@ def _cut(pieces):
 ])
 def test_face_cut_across_chunks(pieces):
     assert _cut(pieces) == ("smug", "Oh, so.")
+
+
+@pytest.mark.parametrize("pieces", [
+    ["[a soft] hi"], ["[a ", "soft]", " hi"], ["[a sof", "t] hi"],
+])
+def test_face_cut_swallows_an_article_too(pieces):
+    """The streaming cut holds ``[a sof`` open and still reads the face."""
+    assert _cut(pieces) == ("soft", "hi")
 
 
 @pytest.mark.parametrize("pieces, text", [
@@ -131,6 +146,26 @@ def test_paragraph_faces_gives_each_paragraph_its_own_face():
     text = "[angry] Off.\n\n[sad] Don't go.\n\nSit down."
     assert paragraph_faces(text) == [
         ("angry", "Off."), ("sad", "Don't go."), ("sad", "Sit down.")]
+
+
+def test_an_article_in_a_later_paragraph_tag_still_cuts_and_picks_the_face(
+        tmp_path, monkeypatch):
+    """Live 2026-10-18: she wrote ``[a soft]`` on every later-paragraph tag of
+    the night, no pattern matched it, and the tag reached him as text."""
+    monkeypatch.setenv("HARNESS_BUBBLES", "1")
+    reply = "[smug] too much for you?\n\n[a soft] you keep replying though."
+    client = FakeClient(responses=[reply])
+    store, session = _session(tmp_path, client)
+    try:
+        result = session.on_message("hm?")
+        assert result.face == "smug"
+        assert result.reply == "too much for you?\n\nyou keep replying though."
+        assert result.bubbles == ("too much for you?", "you keep replying though.")
+        assert _her_rows(store) == [reply]        # her own stream keeps the tag
+        assert paragraph_faces(reply) == [
+            ("smug", "too much for you?"), ("soft", "you keep replying though.")]
+    finally:
+        store.close()
 
 
 def test_a_later_paragraph_tag_never_reaches_him(tmp_path, monkeypatch):
