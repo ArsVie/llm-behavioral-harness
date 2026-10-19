@@ -312,7 +312,7 @@ def plan_undo(
         kept = [t for t in _KEPT if t in tables]
         if kept:
             plan.notes.append("kept on purpose: " + ", ".join(kept)
-                              + " (audit/future state; wire dumps stay on disk)")
+                              + " (audit/future state)")
         if f_day != conn.execute("select max(day) from messages").fetchone()[0]:
             plan.notes.append("warning: the frontier is not on the run's "
                               "latest day; t_h-based rules (memory, "
