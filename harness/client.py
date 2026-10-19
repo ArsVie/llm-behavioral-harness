@@ -399,6 +399,26 @@ def _refuses_forced_tool_choice(resp: httpx.Response) -> bool:
     return "does not support this tool_choice" in body
 
 
+def _refuses_thinking_echo(resp: httpx.Response) -> bool:
+    """The endpoint refused the call for a missing thinking-mode echo.
+
+    Measured 2026-10-18 on the go lane: every decide leg whose context ends on
+    her last reply (her turn carries no ``reasoning_content``, the harness never
+    stores one) was refused with HTTP 400 "The ``reasoning_content`` in the
+    thinking mode must be passed back to the API" — bodies accepted minutes
+    earlier, so the endpoint's validation changed under the run, not the body.
+    The endpoint is thinking-by-default: omitting ``reasoning_effort`` is refused
+    the same way and ``minimal``/``low`` too; only an explicit ``"none"`` was
+    accepted (200, its tool call intact). Neutralizing the field is therefore
+    the whole fallback.
+    """
+    try:
+        body = resp.text
+    except Exception:  # a closed or broken response must not mask the real error
+        return False
+    return "reasoning_content" in body and "thinking mode" in body
+
+
 def _int_or_none(value: object) -> int | None:
     """Coerce a token count to int, tolerating bools/strs/None (never raises)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -612,6 +632,24 @@ class OpenAICompatibleClient:
                         "LLM HTTP 400 on a forced-tool_choice request: %s",
                         _text_excerpt(resp),
                     )
+                if (resp.status_code == 400
+                        and payload.get("reasoning_effort") != "none"
+                        and _refuses_thinking_echo(resp)):
+                    # Re-ask with thinking off instead of losing the leg: the
+                    # body is fine, the endpoint now demands a reasoning echo
+                    # the harness does not carry. The field stays "none" after
+                    # this, so a refusing endpoint cannot loop; the retry spends
+                    # one attempt of the budget. 2026-10-18: this 400 stranded
+                    # every boot decide leg and the run restart-looped on it.
+                    _logger.warning(
+                        "LLM HTTP 400: thinking-mode reasoning echo demanded — "
+                        "re-asking with reasoning_effort=none: %s",
+                        _text_excerpt(resp),
+                    )
+                    payload["reasoning_effort"] = "none"
+                    if stream:
+                        resp.close()
+                    continue
                 if (resp.status_code == 400 and "tool_choice" in payload
                         and _refuses_forced_tool_choice(resp)):
                     # Ask the same request again without the forced choice
