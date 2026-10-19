@@ -103,12 +103,22 @@ let speaking = false;
 function escape(s) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
-// Her *actions* are italic, as on Telegram.
-function render(s) {
-  return escape(s)
+// Her *actions* are italic, as on Telegram. While a bubble is still being
+// spoken the text arrives mid-mark, so a mark that has opened and not yet
+// closed keeps its effect to the end of what is on screen: the words read as
+// the effect while they type, instead of sitting there as a bare asterisk
+// until the closing one lands.
+function render(s, open) {
+  let out = escape(s)
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*\n]+)\*/g, "<em>$1</em>")
     .replace(/&quot;([^\n]*?)&quot;/g, "<q>&quot;$1&quot;</q>");
+  if (open) {
+    out = out.replace(/\*\*([^*\n]+)$/, "<strong>$1</strong>")
+      .replace(/\*([^*\n]+)$/, "<em>$1</em>")
+      .replace(/&quot;([^\n]*)$/, "<q>&quot;$1</q>");
+  }
+  return out;
 }
 // One bubble per paragraph, as Telegram sends them.
 const paragraphs = (t) => t.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
@@ -170,11 +180,12 @@ function showRow(row, live) {
     timeLabel(row.at);
     const parts = paragraphs(row.text);
     for (const name of row.photos || []) photoBubble(row.who, name);
-    if (live && row.who === "her" && away) {
-      queue.push({ row, parts, els: null });   // away: bubbles land one at a time, complete
+    if (live && row.who === "her") {
+      // her live lines wait their turn: away bubbles land complete, here
+      // bubbles appear as she starts speaking each one (never an empty one)
+      queue.push({ row, parts, away });
     } else {
-      const els = parts.map((p, i) => bubble(row.who, live && row.who === "her" ? "" : render(p), i === 0));
-      if (live && row.who === "her") queue.push({ row, parts, els });
+      parts.forEach((p, i) => bubble(row.who, render(p), i === 0));
     }
   });
   if (live && row.who === "her") notify(row);
@@ -330,16 +341,18 @@ function arrivalPause(text) {
 async function speakNext() {
   speaking = true;
   while (queue.length) {
-    const { row, parts, els } = queue.shift();
+    const { row, parts, away: apart } = queue.shift();
     const idx = rows.indexOf(row);
     const context = rows.slice(Math.max(0, idx - 3), idx)
       .map((r) => (r.who === "him" ? "Him: " : "Lily: ") + r.text);
     // her own tag when the row has one (harness.faces), the classifier otherwise
     const expr = row.face || await faceFor(row.text, context);
     const faces = row.faces || [];
-    if (els) {
+    if (!apart) {
       // here: the reveal and the mouth share one clock (each bubble fills as
-      // she talks it), a later paragraph switching its own face on the way
+      // she talks it), a later paragraph switching its own face on the way.
+      // A bubble is born with the first word she says into it, so none sits
+      // empty on screen waiting its turn.
       if (face) {
         face.setBlush(row.blush || null);
         if (row.scene) await applyScene(row.scene);
@@ -348,12 +361,16 @@ async function speakNext() {
       }
       showExpr(expr);
       for (let i = 0; i < parts.length; i++) {
-        if (!face) { els[i].innerHTML = render(parts[i]); continue; }
-        // a later paragraph can carry a face of its own (chat.history)
-        const own = faces[i];
-        if (i > 0 && own && own !== (faces[i - 1] || expr)) { face.setExpression(own, 180); showExpr(own); }
-        await face.say(parts[i], { onStep: (s) => { stick(() => { els[i].innerHTML = render(parts[i].slice(0, s.end)); }); } });
-        els[i].innerHTML = render(parts[i]);
+        if (face) {
+          // a later paragraph can carry a face of its own (chat.history)
+          const own = faces[i];
+          if (i > 0 && own && own !== (faces[i - 1] || expr)) { face.setExpression(own, 180); showExpr(own); }
+        }
+        let el = null;
+        stick(() => { el = bubble("her", "", i === 0); });
+        if (!face) { el.innerHTML = render(parts[i]); continue; }
+        await face.say(parts[i], { onStep: (s) => { stick(() => { el.innerHTML = render(parts[i].slice(0, s.end), true); }); } });
+        el.innerHTML = render(parts[i]);
       }
     } else {
       // away: each bubble lands COMPLETE on its own character clock; the
