@@ -375,6 +375,14 @@ def _with_photos(payload: dict) -> dict:
     return {**payload, "messages": inlined}
 
 
+def _text_excerpt(resp: httpx.Response, limit: int = 400) -> str:
+    """The start of a response body, for a log line (never raises)."""
+    try:
+        return resp.text[:limit].replace("\n", " ")
+    except Exception:  # noqa: BLE001 - a closed or broken body must not mask the error
+        return "(unreadable body)"
+
+
 def _refuses_forced_tool_choice(resp: httpx.Response) -> bool:
     """The endpoint rejected a forced ``tool_choice`` (thinking mode).
 
@@ -596,6 +604,14 @@ class OpenAICompatibleClient:
                     if stream:
                         resp.close()
                     continue
+                if resp.status_code == 400 and "tool_choice" in payload:
+                    # Name the refusal while it happens: the 2026-10-18 live
+                    # run lost two decide legs to 400s whose body was never
+                    # written anywhere, so the cause could not be read back.
+                    _logger.warning(
+                        "LLM HTTP 400 on a forced-tool_choice request: %s",
+                        _text_excerpt(resp),
+                    )
                 if (resp.status_code == 400 and "tool_choice" in payload
                         and _refuses_forced_tool_choice(resp)):
                     # Ask the same request again without the forced choice
