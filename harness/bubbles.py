@@ -45,17 +45,32 @@ def _env_float(name: str, default: float) -> float:
     return value if value >= 0 else default
 
 
+def pacing_params() -> dict:
+    """The multi-send pacing knobs, as the /chat page also consumes them.
+
+    One source for both surfaces: the channel's typing pause (below) and the
+    away-mode bubble arrivals on the page read these env vars. ``enabled``
+    False means the pause is off entirely (HARNESS_BUBBLE_PACING=0).
+    """
+    lo = _env_float("HARNESS_BUBBLE_PAUSE_MIN_S", PAUSE_MIN_S)
+    hi = max(lo, _env_float("HARNESS_BUBBLE_PAUSE_MAX_S", PAUSE_MAX_S))
+    return {
+        "enabled": _env_bool("HARNESS_BUBBLE_PACING", True),
+        "base_s": _env_float("HARNESS_BUBBLE_PAUSE_BASE_S", PAUSE_BASE_S),
+        "per_char_s": _env_float("HARNESS_BUBBLE_PAUSE_PER_CHAR_S", PAUSE_PER_CHAR_S),
+        "min_s": lo,
+        "max_s": hi,
+    }
+
+
 def typing_pause_s(text: str) -> float:
     """Seconds to wait (typing shown) before sending ``text`` when it is not
     the first message of a reply. Grows with its length, clamped to
     [min, max]; 0.0 when HARNESS_BUBBLE_PACING is off."""
-    if not _env_bool("HARNESS_BUBBLE_PACING", True):
+    p = pacing_params()
+    if not p["enabled"]:
         return 0.0
-    base = _env_float("HARNESS_BUBBLE_PAUSE_BASE_S", PAUSE_BASE_S)
-    per_char = _env_float("HARNESS_BUBBLE_PAUSE_PER_CHAR_S", PAUSE_PER_CHAR_S)
-    lo = _env_float("HARNESS_BUBBLE_PAUSE_MIN_S", PAUSE_MIN_S)
-    hi = max(lo, _env_float("HARNESS_BUBBLE_PAUSE_MAX_S", PAUSE_MAX_S))
-    return max(lo, min(base + per_char * len(text.strip()), hi))
+    return max(p["min_s"], min(p["base_s"] + p["per_char_s"] * len(text.strip()), p["max_s"]))
 
 
 def bubbles_enabled() -> bool:

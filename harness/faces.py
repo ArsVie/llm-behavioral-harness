@@ -63,8 +63,10 @@ NAMES: frozenset[str] = frozenset(n for n, _ in FACES)
 #: amadeus/expression/tag_placement.py).
 FACE_INSTRUCTION = (
     "Sprite: start every reply with the face you make while saying it, in "
-    "brackets, like `[smug]`, then the reply. The tag is stripped before he "
-    "sees the message. You can also change the room around you with "
+    "brackets, like `[smug]`, then the reply. If your face changes partway, "
+    "open the next paragraph with its own tag, like `[soft]`; untagged "
+    "paragraphs keep the face before them. The tags are stripped before he "
+    "sees them. You can also change the room around you with "
     "`[bg:bedroom]` (bedroom, bedroom_morning, cafe, night_city, city_day, "
     "gym, school, office; `[bg:off]` clears it). Names:\n"
     + "\n".join(f"- {n}: {r}" for n, r in FACES)

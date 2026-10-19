@@ -28,6 +28,7 @@ from PIL import Image
 
 from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness import images
+from harness.bubbles import pacing_params
 from harness.channels.base import FakeChannel, OutboundMessage
 from harness.channels.multi import MultiChannel, origin
 from harness.channels.web import WebChannel
@@ -160,6 +161,11 @@ def test_web_channel_keeps_harness_text_as_notes_and_holds_her_reply_while_typin
     assert during["typing"] is True and during["hold_after"] == 41
     assert after["typing"] is False and after["hold_after"] is None
     assert [n["text"] for n in noted["notes"]] == ["Hung up."]   # her words live in the DB
+
+
+def test_web_state_carries_the_bubble_pacing_knobs():
+    web = WebChannel(port=0)
+    assert web.state()["bubble_pacing"] == pacing_params()
 
 
 # ------------------------------------------------- through the runtime

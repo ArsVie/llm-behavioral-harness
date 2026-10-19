@@ -16,6 +16,7 @@ import pytest
 from harness.bubbles import (
     PAUSE_MAX_S,
     PAUSE_MIN_S,
+    pacing_params,
     typing_pause_s,
 )
 from harness.channels.base import OutboundMessage
@@ -102,6 +103,17 @@ def test_pause_knobs_are_env_overridable(monkeypatch):
     assert typing_pause_s("x" * 1000) == PAUSE_MAX_S
     monkeypatch.setenv("HARNESS_BUBBLE_PACING", "0")
     assert typing_pause_s("x" * 100) == 0.0
+
+
+def test_pacing_params_mirror_the_knobs(monkeypatch):
+    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_BASE_S", "2")
+    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_PER_CHAR_S", "0.1")
+    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_MIN_S", "1")
+    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_MAX_S", "20")
+    assert pacing_params() == {"enabled": True, "base_s": 2.0,
+                               "per_char_s": 0.1, "min_s": 1.0, "max_s": 20.0}
+    monkeypatch.setenv("HARNESS_BUBBLE_PACING", "0")
+    assert pacing_params()["enabled"] is False
 
 
 # --- the channel: one reply, several paragraphs (bubbles off) ---------------- #
