@@ -19,7 +19,7 @@ API (127.0.0.1 only, JSON):
                        (photos optional, up to ``PHOTOS_MAX``, data URLs accepted;
                        a message needs text or a photo)
     POST /web/command  {"name": "call", "args": ""} -> 202 {"ok": true}
-    GET  /web/state                               -> {"typing", "hold_after", "seq", "notes", "presence"}
+    GET  /web/state                               -> {"typing", "hold_after", "seq", "notes", "bubble_pacing", "presence"}
 
 Interface:
     WebChannel(port=None, bind="127.0.0.1", watermark=None, presence=None)
@@ -28,7 +28,8 @@ Interface:
         typing_pause; stop
     web_port() -> int        HARNESS_WEB_PORT, default 8791
 
-Dependencies: standard library and ``harness.channels.base``.
+Dependencies: standard library, ``harness.channels.base``, and (optionally,
+for the pacing knobs) ``harness.bubbles``.
 """
 
 from __future__ import annotations
@@ -63,6 +64,20 @@ BODY_MAX = 64_000
 def web_port() -> int:
     raw = os.environ.get("HARNESS_WEB_PORT", "").strip()
     return int(raw) if raw else DEFAULT_PORT
+
+
+def _pacing_params() -> dict | None:
+    """The bubble pacing knobs for the page (``harness.bubbles``).
+
+    Guarded like the session's bubble wiring: bubbles are an optional layer,
+    and a build without the module serves None (the page keeps its defaults).
+    """
+    try:
+        from harness.bubbles import pacing_params
+
+        return pacing_params()
+    except Exception:  # noqa: BLE001 - an optional layer must never break state
+        return None
 
 
 class WebChannel:
@@ -145,6 +160,7 @@ class WebChannel:
         with self._lock:
             return {"typing": self._typing > 0, "hold_after": self._hold_after,
                     "seq": self._seq, "notes": list(self._notes),
+                    "bubble_pacing": _pacing_params(),
                     "presence": self.presence() if self.presence is not None else None}
 
     def _submit(self, coro) -> None:

@@ -14,13 +14,21 @@ const REST = "neutral";            // her face between lines
 const POLL_MS = 1200;
 const GAP_MIN = 30;                // a time label before an entry after this many quiet minutes
 
+// Away-mode bubbles land complete, one at a time: the wait before each one
+// grows with its characters, the same knobs the channel paces her Telegram
+// bubbles with (harness.bubbles, served on /api/chat/state). Until the state
+// arrives, the defaults hold.
+let PACING = { enabled: true, base_s: 0.5, per_char_s: 0.05, min_s: 0.8, max_s: 7.0 };
+
 // Presence: "together" (he is here) fills the page with the scene and drops
 // the frame; "apart" (away) keeps the framed stage, dressed as a phone. The
 // ?presence=here|away query forces a state for review and captures.
 const PRESENCE_OVERRIDE = params.get("presence");
+let away = PRESENCE_OVERRIDE === "away";   // until the first state poll lands
 function applyPresence(mode) {
   const m = PRESENCE_OVERRIDE || mode;
   const here = m === "here" || m === "together";
+  away = !here;
   document.body.dataset.presence = here ? "here" : "away";
   face?.setVariant(here ? "plain" : "framed");   // full figure in the room, bust crop in the phone
 }
@@ -157,8 +165,12 @@ function showRow(row, live) {
     timeLabel(row.at);
     const parts = paragraphs(row.text);
     for (const name of row.photos || []) photoBubble(row.who, name);
-    const els = parts.map((p, i) => bubble(row.who, live && row.who === "her" ? "" : render(p), i === 0));
-    if (live && row.who === "her") queue.push({ row, parts, els });
+    if (live && row.who === "her" && away) {
+      queue.push({ row, parts, els: null });   // away: bubbles land one at a time, complete
+    } else {
+      const els = parts.map((p, i) => bubble(row.who, live && row.who === "her" ? "" : render(p), i === 0));
+      if (live && row.who === "her") queue.push({ row, parts, els });
+    }
   });
   if (live && row.who === "her") notify(row);
   if (queue.length && !speaking) speakNext();
@@ -301,6 +313,15 @@ function callmark(row) {
   else missedCard(row);
 }
 
+// How long a bubble waits before it lands in away mode: base + per-char *
+// its own length, clamped; 0 when pacing is off. The same formula the
+// channel uses for its typing pause (harness.bubbles).
+function arrivalPause(text) {
+  if (!PACING.enabled) return 0;
+  return Math.max(PACING.min_s,
+    Math.min(PACING.base_s + PACING.per_char_s * text.trim().length, PACING.max_s));
+}
+
 async function speakNext() {
   speaking = true;
   while (queue.length) {
@@ -310,20 +331,50 @@ async function speakNext() {
       .map((r) => (r.who === "him" ? "Him: " : "Lily: ") + r.text);
     // her own tag when the row has one (harness.faces), the classifier otherwise
     const expr = row.face || await faceFor(row.text, context);
-    if (face) {
-      face.setBlush(row.blush || null);
-      if (row.scene) await applyScene(row.scene);
-      face.setExpression(expr, 180);
-      await new Promise((ok) => setTimeout(ok, 220));
-    }
-    showExpr(expr);
-    for (let i = 0; i < parts.length; i++) {
-      if (!face) { els[i].innerHTML = render(parts[i]); continue; }
-      // a later paragraph can carry a face of its own (chat.history)
-      const own = (row.faces || [])[i];
-      if (i > 0 && own && own !== (row.faces[i - 1] || expr)) { face.setExpression(own, 180); showExpr(own); }
-      await face.say(parts[i], { onStep: (s) => { stick(() => { els[i].innerHTML = render(parts[i].slice(0, s.end)); }); } });
-      els[i].innerHTML = render(parts[i]);
+    const faces = row.faces || [];
+    if (els) {
+      // here: the reveal and the mouth share one clock (each bubble fills as
+      // she talks it), a later paragraph switching its own face on the way
+      if (face) {
+        face.setBlush(row.blush || null);
+        if (row.scene) await applyScene(row.scene);
+        face.setExpression(expr, 180);
+        await new Promise((ok) => setTimeout(ok, 220));
+      }
+      showExpr(expr);
+      for (let i = 0; i < parts.length; i++) {
+        if (!face) { els[i].innerHTML = render(parts[i]); continue; }
+        // a later paragraph can carry a face of its own (chat.history)
+        const own = faces[i];
+        if (i > 0 && own && own !== (faces[i - 1] || expr)) { face.setExpression(own, 180); showExpr(own); }
+        await face.say(parts[i], { onStep: (s) => { stick(() => { els[i].innerHTML = render(parts[i].slice(0, s.end)); }); } });
+        els[i].innerHTML = render(parts[i]);
+      }
+    } else {
+      // away: each bubble lands COMPLETE on its own character clock; the
+      // mouth runs the same say loop at its current pace, decoupled from the
+      // text, and a bubble's face switches when that bubble lands (never
+      // earlier). A full bubble on screen never cuts the talking short.
+      if (face) {
+        face.setBlush(row.blush || null);
+        if (row.scene) await applyScene(row.scene);
+      }
+      const mouth = (async () => {
+        if (!face) return;
+        for (const part of parts) await face.say(part);
+      })();
+      const landings = (async () => {
+        let shown = null;
+        for (let i = 0; i < parts.length; i++) {
+          if (i > 0) await new Promise((ok) => setTimeout(ok, arrivalPause(parts[i]) * 1000));
+          const own = faces[i] || shown || expr;
+          if (face && own !== shown) face.setExpression(own, 180);
+          showExpr(own);
+          shown = own;
+          stick(() => { bubble("her", render(parts[i]), i === 0); });
+        }
+      })();
+      await Promise.all([mouth, landings]);
     }
   }
   speaking = false;
@@ -382,6 +433,7 @@ async function pollState() {
   applyPresence(s.presence);
   hold = s.typing ? s.hold_after : null;
   $("typing").textContent = s.typing ? "Lily is typing…" : "";
+  if (s.bubble_pacing) PACING = s.bubble_pacing;
   const seqs = s.notes.map((n) => n.seq);
   if (noteSeq === null) noteSeq = Math.max(0, ...seqs);      // older notes are not replayed
   for (const n of s.notes) if (n.seq > noteSeq) { note(n.text); noteSeq = n.seq; }
