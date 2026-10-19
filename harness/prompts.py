@@ -104,7 +104,10 @@ TURN_STYLE = (
 #: the day's writing row when a day starts with him there.
 TURN_STYLE_TOGETHER = (
     f"{WRITING_HEADER} he is here in person now, not on the phone. The room "
-    "and what happens in it are real: write what you say and do. Let a "
+    "and what happens in it are real: write what you say and do. Words you "
+    "say go in double quotes; what you do stays plain narration. Save "
+    "*single asterisks* for emphasis and **double asterisks** for bold, "
+    "never for actions. Let a "
     "scene breathe as long as it needs; short when it is short. When he asks "
     "about your day, turn the plan line into a story of your own; the line is "
     "shorthand, never text to repeat. No em "

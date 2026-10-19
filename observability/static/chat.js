@@ -104,7 +104,12 @@ function escape(s) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 // Her *actions* are italic, as on Telegram.
-function render(s) { return escape(s).replace(/\*([^*\n]+)\*/g, "<em>$1</em>"); }
+function render(s) {
+  return escape(s)
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*\n]+)\*/g, "<em>$1</em>")
+    .replace(/&quot;([^\n]*?)&quot;/g, "<q>&quot;$1&quot;</q>");
+}
 // One bubble per paragraph, as Telegram sends them.
 const paragraphs = (t) => t.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
 
@@ -485,7 +490,7 @@ $("notify").onclick = async () => {
 };
 function notify(row) {
   if (!notifyOn() || (document.visibilityState === "visible" && document.hasFocus())) return;
-  const n = new Notification("Lily", { body: row.text.replace(/\*([^*\n]+)\*/g, "$1"), icon: "/static/lily.png",
+  const n = new Notification("Lily", { body: row.text.replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/\*([^*\n]+)\*/g, "$1"), icon: "/static/lily.png",
                                        tag: "lily-" + row.id });
   n.onclick = () => { window.focus(); n.close(); };
 }

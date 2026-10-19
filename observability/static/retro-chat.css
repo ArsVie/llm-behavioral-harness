@@ -87,6 +87,7 @@ body[data-skin] .msg.photo::before { display: none; }
 body[data-skin] .msg.photo img { border-radius: 2px; image-rendering: auto; }
 body[data-skin] .msg em { font-style: normal; color: var(--r-faint); }
 body[data-skin] .msg em::before { content: "*"; } body[data-skin] .msg em::after { content: "*"; }
+body[data-skin] .msg q { color: inherit; }
 body[data-skin] .when {
   font-family: inherit; color: var(--r-faint); display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 14px;
 }

@@ -214,6 +214,17 @@ def test_send_falls_back_to_plain() -> None:
 
 
 
+def test_render_markdown_bold_then_italics() -> None:
+    """RP spans map to MarkdownV2: **bold** first, then *italic*; strays escape."""
+    assert render_markdown("**bold**") == "*bold*"
+    assert render_markdown("*it*") == "_it_"
+    assert render_markdown("mix **b** and *i* end") == "mix *b* and _i_ end"
+    assert render_markdown("**a** then **b**") == "*a* then *b*"
+    assert render_markdown("2 ** 3") == "2 \\*\\* 3"
+    assert render_markdown("unmatched *star") == "unmatched \\*star"
+    assert render_markdown("**no close") == "\\*\\*no close"
+
+
 def test_chunk_send_guardrail() -> None:
     """Oversized paragraphs split under the limit; short ones pass through."""
     assert chunk_send("abc") == ["abc"]

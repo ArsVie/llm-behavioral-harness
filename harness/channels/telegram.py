@@ -58,18 +58,17 @@ _MDV2_ESCAPE = re.compile(r'([_*\[\]()~`>#+\-=|{}.!\\])')
 #: first, so a span never crosses a send).
 _ITALIC_SPAN = re.compile(r'\*([^\n*]+)\*')
 
+#: RP bold span: **...** (checked before emphasis; same paragraph rule).
+_BOLD_SPAN = re.compile(r'\*\*([^\n]+?)\*\*')
+
 
 def _escape_mdv2(text: str) -> str:
     """Escape MarkdownV2 metacharacters in a literal run."""
     return _MDV2_ESCAPE.sub(r'\\\1', text)
 
 
-def render_markdown(text: str) -> str:
-    """Render one paragraph as MarkdownV2: RP ``*span*`` becomes italics.
-
-    Everything else is escaped, so stray asterisks or underscores can
-    never break parsing. An unmatched ``*`` stays literal (escaped).
-    """
+def _render_italic(text: str) -> str:
+    """``*span*`` -> MarkdownV2 ``_span_``; everything else escaped."""
     parts: list[str] = []
     pos = 0
     for match in _ITALIC_SPAN.finditer(text):
@@ -77,6 +76,24 @@ def render_markdown(text: str) -> str:
         parts.append('_' + _escape_mdv2(match.group(1)) + '_')
         pos = match.end()
     parts.append(_escape_mdv2(text[pos:]))
+    return ''.join(parts)
+
+
+def render_markdown(text: str) -> str:
+    """Render one paragraph as MarkdownV2: ``**span**`` becomes bold and
+    RP ``*span*`` becomes italics.
+
+    Bold is matched first so its doubles never read as emphasis. Everything
+    else is escaped, so stray asterisks or underscores can never break
+    parsing. An unmatched marker stays literal (escaped).
+    """
+    parts: list[str] = []
+    pos = 0
+    for match in _BOLD_SPAN.finditer(text):
+        parts.append(_render_italic(text[pos:match.start()]))
+        parts.append('*' + _escape_mdv2(match.group(1)) + '*')
+        pos = match.end()
+    parts.append(_render_italic(text[pos:]))
     return ''.join(parts)
 
 
