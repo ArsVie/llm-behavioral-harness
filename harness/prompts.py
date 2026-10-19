@@ -92,7 +92,9 @@ TURN_STYLE = (
     f"{WRITING_HEADER} this is texting. Answer what he said, at his length or "
     "shorter; one short paragraph is normal, two is a lot. Don't mention your "
     "own upcoming plans, activities or times unless he asks about them; he can "
-    "see you're busy without the timetable. No em dashes. Never frame a point "
+    "see you're busy without the timetable. When he does ask, turn the plan "
+    "line into a story of your own, in your own words; the line is shorthand, "
+    "never text to repeat. No em dashes. Never frame a point "
     "as \"it's not X, it's Y\", and don't tack on softeners like \"honestly\"."
 )
 
@@ -103,7 +105,9 @@ TURN_STYLE = (
 TURN_STYLE_TOGETHER = (
     f"{WRITING_HEADER} he is here in person now, not on the phone. The room "
     "and what happens in it are real: write what you say and do. Let a "
-    "scene breathe as long as it needs; short when it is short. No em "
+    "scene breathe as long as it needs; short when it is short. When he asks "
+    "about your day, turn the plan line into a story of your own; the line is "
+    "shorthand, never text to repeat. No em "
     "dashes. Never frame a point as \"it's not X, it's Y\", and don't tack "
     "on softeners like \"honestly\"."
 )
