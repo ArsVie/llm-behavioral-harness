@@ -581,6 +581,9 @@ class Session(NegotiationMixin):
         random_cycle_start: bool = False,
     ):
         self.store = store
+        #: His display name, read once from the stored profile (identity, not
+        #: memory: it rides the stable prefix). None = not read yet.
+        self._user_name_cache: str | None = None
         # Off by default: the engine's reference runs (run_daily) and the
         # seed-pinned tests start the cycle at ``persona.phi``.
         self._random_cycle_start = random_cycle_start
@@ -2441,7 +2444,7 @@ class Session(NegotiationMixin):
         )
         self._context_turns()   # a cold point prunes here, before any pop-up
         self._last_stable_system = _with_bubble_instruction(
-            stable_system(self._day_block, snapshot))
+            stable_system(self._day_block, snapshot, user_name=self.user_name))
 
         turn_id = f"settle#{day}@{t_h:.5f}"
         # Windows transition at turns, not here: marking a window completed
@@ -2779,7 +2782,8 @@ class Session(NegotiationMixin):
         )
         # Read before his message lands: a cold point prunes here.
         self._context_turns()
-        stable = _with_bubble_instruction(stable_system(self._day_block, snapshot))
+        stable = _with_bubble_instruction(
+            stable_system(self._day_block, snapshot, user_name=self.user_name))
         if user_text is None and intent is None and event is None:
             # Ungrounded proactive call (legacy callers/tests): a generic
             # opening without any invented source claim.
@@ -2886,6 +2890,7 @@ class Session(NegotiationMixin):
             t_h=t_h, anchor=self._real_time_anchor(),
             day_block=self._day_block,
             limit=None,
+            user_name=self.user_name,
         )
 
         if drain.injections:
@@ -3554,6 +3559,21 @@ class Session(NegotiationMixin):
             "timestamp": {"day": day, "t_h": t_h},
         }}
 
+    @property
+    def user_name(self) -> str:
+        """His display name from the stored profile ("" when none is stored).
+
+        Identity, not memory: the stable prefix names him every request, so she
+        never has to recall a name to know it. Read once per process — the
+        profile does not change inside a run.
+        """
+        if self._user_name_cache is None:
+            loader = getattr(self.store, "load_user_profile", None)
+            profile = loader() if loader is not None else None
+            name = getattr(profile, "name", "") or ""
+            self._user_name_cache = name.strip()
+        return self._user_name_cache or ""
+
     def _stable_system_now(self) -> str:
         """The stable system as the next mainline turn will send it.
 
@@ -3570,7 +3590,8 @@ class Session(NegotiationMixin):
             core = profile.core if profile is not None else self.persona_core
             self._day_block = (core or DEFAULT_PERSONA_CORE).strip()
             self._day_block_day = day
-        return _with_bubble_instruction(stable_system(self._day_block))
+        return _with_bubble_instruction(
+            stable_system(self._day_block, user_name=self.user_name))
 
     def _aux_task_request(self, task_text: str):
         """The request pair for one auxiliary task (owner ruling, 2026-09-13).
@@ -3906,6 +3927,7 @@ class Session(NegotiationMixin):
             t_h=t_h, anchor=self._real_time_anchor(),
             day_block=self._day_block,
             limit=None,
+            user_name=self.user_name,
         )
         stable = _with_bubble_instruction(stable)
         self._last_stable_system = stable

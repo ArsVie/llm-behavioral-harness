@@ -24,6 +24,7 @@ from harness.prompts import (
     FREE_WILL,
     HARNESS_PROMPT_MARKERS,
     SYSTEM_CORE_WITH_TOOLS,
+    user_name_line,
 )
 from harness.steering import STEER_MARKER_CLOSE, STEER_MARKER_LEAD
 
@@ -370,18 +371,30 @@ def render_day_block(snapshot: CompanionSnapshot) -> str:
     return (snapshot.persona.core or DEFAULT_PERSONA_CORE).strip()
 
 
-def stable_system(day_block: str | None, snapshot: CompanionSnapshot | None = None) -> str:
+def stable_system(
+    day_block: str | None,
+    snapshot: CompanionSnapshot | None = None,
+    *,
+    user_name: str = "",
+) -> str:
     """The STABLE system — the base prefix of every request.
 
     ``day_block`` is the session's cached persona block; without it the block
-    renders from ``snapshot``.
+    renders from ``snapshot``. ``user_name`` is his display name: identity, not
+    memory, so it sits in the pinned prefix (after the free-will line, before
+    the persona) and disappears when no name is known.
     """
     if day_block is not None:
         block = day_block
     else:
         assert snapshot is not None, "a day block needs the cache or a snapshot"
         block = render_day_block(snapshot)
-    return "\n\n".join([FREE_WILL, block, FICTION_FRAME, SYSTEM_CORE_WITH_TOOLS])
+    name_line = user_name_line(user_name)
+    parts = [FREE_WILL]
+    if name_line:
+        parts.append(name_line)
+    parts += [block, FICTION_FRAME, SYSTEM_CORE_WITH_TOOLS]
+    return "\n\n".join(parts)
 
 
 def assemble_snapshot(
@@ -391,6 +404,7 @@ def assemble_snapshot(
     prompt_brief: str | None = None,
     popup: str | None = None,
     day_block: str | None = None,
+    user_name: str = "",
 ) -> str:
     """Assemble ONE system prompt from a ``CompanionSnapshot`` (3-tier).
 
@@ -403,11 +417,14 @@ def assemble_snapshot(
         popup=popup,
     )
     # Stable parts first, then the budget-trimmed state card.
-    parts = [FREE_WILL,
-             day_block if day_block is not None else render_day_block(snapshot),
-             FICTION_FRAME,
-             SYSTEM_CORE_WITH_TOOLS]
-    return _join_stable_plus_sections(parts, sections)
+    stable = [FREE_WILL]
+    name_line = user_name_line(user_name)
+    if name_line:
+        stable.append(name_line)
+    stable += [day_block if day_block is not None else render_day_block(snapshot),
+               FICTION_FRAME,
+               SYSTEM_CORE_WITH_TOOLS]
+    return _join_stable_plus_sections(stable, sections)
 
 
 def _state_card_sections(
@@ -656,6 +673,7 @@ def build_context_messages(
     day_block: str | None = None,
     limit: int | None = RECENT_TURNS,
     photos: list[str] | None = None,
+    user_name: str = "",
 ) -> tuple[str, list[dict]]:
     """(stable system, messages) — the cache-ordered request pair.
 
@@ -663,7 +681,7 @@ def build_context_messages(
     Messages: the context stream, then the user request when given. The state
     card is a stream row (:meth:`Session._ensure_state_card`), never a tail.
     """
-    return stable_system(day_block, snapshot), build_messages(
+    return stable_system(day_block, snapshot, user_name=user_name), build_messages(
         recent_turns, user_request, limit=limit, anchor=anchor, t_h=t_h,
         photos=photos,
     )
