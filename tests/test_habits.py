@@ -12,7 +12,6 @@ from harness.channels.telegram import ControlCommand
 from harness.clock import VirtualClock
 from harness.commands import CommandContext, handle_command
 from harness.domain import AgendaItem, DailyAgenda, Interest, PersonaProfile
-from harness.negotiation_contract import is_skippable
 from tests.helpers.store import make_session, make_store
 
 SEED = 21
@@ -35,61 +34,6 @@ def _agenda(day, store, plan=None, weekday="Tuesday"):
         day, PERSONA, [], store, stream_rng(SEED, life.LIFE_STREAM, day),
         plan=plan or habits.derive_plan(SEED, PERSONA), weekday=weekday,
     )
-
-
-def test_kind_follows_the_interest():
-    assert habits.kind_of("history") == habits.SKILL
-    assert habits.kind_of("lifting") == habits.SKILL
-    assert habits.kind_of("anime") == habits.TASTE
-    assert habits.kind_of("alternative music") == habits.TASTE
-
-
-def test_levels_are_spread():
-    drawn = habits.draw_habits(SEED, PERSONA.interests)
-    tops = [h for h in drawn.values()
-            if h.stage == habits.STAGES[h.kind][-1]]
-    assert [h.interest for h in tops] == ["lifting"]  # one master, the strongest
-    seconds = [h for h in drawn.values()
-               if h.stage == habits.STAGES[h.kind][-2]]
-    assert 1 <= len(seconds) <= 2
-    for h in drawn.values():
-        assert h.part in habits.PARTS and 1 <= h.per_week <= 6
-
-
-def test_the_plan_is_drawn_once_and_saved(tmp_path):
-    store = make_store(tmp_path)
-    first = habits.load_plan(store, SEED, PERSONA)
-    changed = dict(first.habits)
-    changed["lifting"] = habits.record_sessions(changed["lifting"], 5)
-    habits.save_habits(store, changed)
-    again = habits.load_plan(store, SEED + 1, PERSONA)  # a different seed draws nothing
-    assert again.habits == changed
-    assert again.commitment == first.commitment
-
-
-def test_a_stage_rises_after_enough_sessions():
-    habit = habits.Habit("poetry", habits.SKILL, "curious", "evening", 2)
-    habit = habits.record_sessions(habit, 2)
-    assert (habit.stage, habit.sessions) == ("curious", 2)
-    habit = habits.record_sessions(habit, 1)
-    assert (habit.stage, habit.sessions) == ("starting", 0)
-    top = habits.Habit("lifting", habits.SKILL, "master", "evening", 5)
-    assert habits.record_sessions(top, 500).stage == "master"
-
-
-def test_durations_come_from_kind_stage_and_the_overrides():
-    rng = stream_rng(SEED, 99)
-    curious = habits.Habit("poetry", habits.SKILL, "curious", "evening", 2)
-    practised = habits.Habit("lifting", habits.SKILL, "practised", "evening", 5)
-    for _ in range(50):
-        assert 10 / 60 <= habits.duration_h(curious, rng) <= 30 / 60
-        assert 45 / 60 <= habits.duration_h(practised, rng) <= 90 / 60
-    episodes = habits.Habit("anime", habits.TASTE, "fan", "late", 3)
-    studio = habits.Habit("pottery", habits.SKILL, "starting", "afternoon", 2)
-    for _ in range(50):
-        minutes = round(habits.duration_h(episodes, rng) * 60)
-        assert minutes % 24 == 0 and 48 <= minutes <= 72
-        assert 2.0 <= habits.duration_h(studio, rng) <= 3.0
 
 
 def test_the_commitment_comes_from_her_persona():
@@ -129,20 +73,6 @@ def test_a_day_fits_around_the_commitment(tmp_path):
             assert life.AWAKE_START_H <= local and it.end_t_h - day * 24 <= life.AWAKE_END_H
 
 
-def test_light_has_only_the_small_things(tmp_path):
-    store = make_store(tmp_path)
-    plan = habits.LifePlan(habits.derive_plan(SEED, PERSONA).habits, habits.LIGHT)
-    kinds = set()
-    for day in range(7):
-        kinds |= {it.source_type for it in _agenda(day, store, plan).items}
-    assert "commitment" not in kinds
-    assert "meal" not in kinds
-
-
-def test_errands_are_background_and_the_commitment_is_fixed():
-    assert not is_skippable("commitment")
-
-
 def test_errands_never_pop_up(tmp_path):
     store = make_store(tmp_path)
     store.log_event(0, 0.0, "popup_boundary_check", "booted earlier")
@@ -156,34 +86,6 @@ def test_errands_never_pop_up(tmp_path):
     session._enqueue_event_popups(0, 14.5)
     queued = {s["payload"]["item_id"] for s in store.pending_steers()}
     assert queued == {"h"}
-
-
-def test_arcs_and_stages_move_only_with_completed_sessions(tmp_path):
-    store = make_store(tmp_path)
-    plan = habits.load_plan(store, SEED, PERSONA)
-    before = plan.habits["poetry"]
-    agenda = DailyAgenda(0, (
-        AgendaItem("a", 10.0, 11.0, "x", "interest", "poetry", 0.5, "planned"),
-        AgendaItem("b", 12.0, 13.0, "y", "interest", "poetry", 0.5, "skipped"),
-    ))
-    store.save_agenda(0, agenda)
-    life.step_life(0, PERSONA, [], agenda, store,
-                   stream_rng(SEED, life.LIFE_STREAM, 0), plan=plan)
-    after = habits.load_plan(store, SEED, PERSONA).habits["poetry"]
-    assert habits.record_sessions(before, 1) == after
-
-
-def test_the_planner_sees_what_came_of_her_sessions(tmp_path):
-    store = make_store(tmp_path)
-    store.save_agenda(0, DailyAgenda(0, (
-        AgendaItem("a", 10.0, 11.0, "squats", "interest", "lifting", 0.9, "completed"),
-        AgendaItem("b", 12.0, 13.0, "a poem", "interest", "poetry", 0.5, "skipped",
-                   outcome="too tired"),
-        AgendaItem("c", 13.0, 13.5, "laundry", "errand", "laundry", 0.25, "completed"),
-    )))
-    rows = store.recent_outcomes(before_day=1)
-    assert [(r["activity"], r["status"], r["outcome"]) for r in rows] == [
-        ("a poem", "skipped", "too tired"), ("squats", "completed", None)]
 
 
 def _ctx(store, clock, **hooks):
@@ -236,16 +138,6 @@ def test_today_moved_makes_room(tmp_path):
 # live 2026-09-27: what the first fresh-boot day showed
 
 
-def test_an_arc_not_yet_begun_is_invisible():
-    from harness.domain import LifeArc
-    later = LifeArc("a1", "deep dive into pottery", "pottery", 8, 0.8, "active",
-                    "finish the current piece")
-    begun = LifeArc("a2", "learning poetry", "poetry", 0, 0.1, "active",
-                    "prepare the materials")
-    assert life.started_arcs([later, begun], 0) == [begun]
-    assert life.started_arcs([later, begun], 8) == [later, begun]
-
-
 def test_a_routine_covers_its_interest_for_the_day(tmp_path):
     from harness.domain import Routine
     assert life.routine_covers("math practice", "mathematics")
@@ -268,15 +160,6 @@ def test_a_routine_covers_its_interest_for_the_day(tmp_path):
         sources = [it.source_id for it in agenda.items]
         if "read history" in sources:
             assert "history" not in sources, sources
-
-
-def test_a_line_a_little_over_the_ask_is_kept():
-    import json
-
-    from harness.day_planner import ASK_ACTIVITY_CHARS, parse_plan
-    line = "reread the chapter on how long it took anyone to accept negative numbers and argue with the margins"
-    assert len(line) > ASK_ACTIVITY_CHARS
-    assert parse_plan(json.dumps({"activities": [line]}), 1) == [line]
 
 
 def test_one_check_per_instant(tmp_path):

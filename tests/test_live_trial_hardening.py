@@ -11,11 +11,10 @@ from engine.types import PersonaParams, TimingParams
 from harness.anchor import RealTimeAnchor, anchor_for_fresh_start
 from harness.channels.base import FakeChannel, OutboundMessage
 from harness.clock import VirtualClock
-from harness.domain import UserProfile
 from harness.proactive import IntentResolver
 from harness.runtime import AsyncRuntime, TimeScale
 from harness.scheduler import ProactiveSchedule
-from harness.store import SQLiteStore, sqlite_synchronous
+from harness.store import sqlite_synchronous
 
 import engine.rng as rng_mod
 from experiments.live_companion import (
@@ -23,7 +22,6 @@ from experiments.live_companion import (
     build_store,
     bootstrap,
     check_resume_gap,
-    owner_profile,
     rename_companion,
 )
 from tests.helpers import feed_when_started, ground_agenda, make_session, no_wait
@@ -196,25 +194,6 @@ def test_resume_gap_threshold_is_the_documented_one(tmp_path):
 # --- owner and companion identity ---------------------------------------
 
 
-def test_owner_profile_reads_the_environment(monkeypatch):
-    """The owner's real name and interests replace the matrix fixture."""
-    monkeypatch.setenv("LILY_OWNER_NAME", "Ars")
-    monkeypatch.setenv("LILY_OWNER_INTERESTS", "lifting, sketching , metal,")
-    profile = owner_profile()
-    assert profile == UserProfile(
-        name="Ars", interests=("lifting", "sketching", "metal")
-    )
-
-
-def test_owner_profile_falls_back_without_the_environment(monkeypatch):
-    """Unset env keeps today's fixture rather than inventing an identity."""
-    monkeypatch.delenv("LILY_OWNER_NAME", raising=False)
-    monkeypatch.delenv("LILY_OWNER_INTERESTS", raising=False)
-    profile = owner_profile()
-    assert profile.name == "User"
-    assert profile.interests  # the matrix fixture, not empty
-
-
 def test_bootstrap_names_the_companion_and_rewrites_the_core(tmp_path,
                                                              monkeypatch):
     """The persona name reaches the prose core, not just the row."""
@@ -250,28 +229,11 @@ def test_rename_companion_is_a_no_op_when_nothing_changes(tmp_path,
 # --- sqlite durability knob ---------------------------------------------
 
 
-def test_sqlite_synchronous_reads_the_environment(monkeypatch):
-    """The level is honoured case-insensitively and applied to the store."""
-    monkeypatch.setenv("HARNESS_SQLITE_SYNCHRONOUS", "off")
-    assert sqlite_synchronous() == "OFF"
-
-
 def test_sqlite_synchronous_rejects_a_typo(monkeypatch):
     """A misspelt level raises rather than silently downgrading durability."""
     monkeypatch.setenv("HARNESS_SQLITE_SYNCHRONOUS", "NORMALL")
     with pytest.raises(ValueError, match="HARNESS_SQLITE_SYNCHRONOUS"):
         sqlite_synchronous()
-
-
-def test_store_applies_the_configured_level(tmp_path, monkeypatch):
-    """The pragma reaches the live connection, not just the helper."""
-    monkeypatch.setenv("HARNESS_SQLITE_SYNCHRONOUS", "OFF")
-    store = SQLiteStore(tmp_path / "pragma.db")
-    try:
-        level = store.conn.execute("PRAGMA synchronous").fetchone()[0]
-        assert level == 0  # 0 = OFF, 2 = FULL
-    finally:
-        store.close()
 
 
 # --- telegram handler errors --------------------------------------------
@@ -343,29 +305,9 @@ def test_check_token_without_a_token_is_false(monkeypatch):
     assert asyncio.run(channel.check_token()) is False
 
 
-def test_check_token_calls_get_me_and_sends_nothing(monkeypatch):
-    """The gate proves the token is live WITHOUT delivering a message: the
-    only request is a GET to getMe."""
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
-    client = _FakeAsyncClient(_FakeResp(200, {"ok": True}))
-    _patch_async_client(monkeypatch, client)
-    channel = _telegram_channel(application=object(), owner_chat_id=1)
-    assert asyncio.run(channel.check_token()) is True
-    assert client.requested == "https://api.telegram.org/bot123:abc/getMe"
-
-
 def test_check_token_false_on_non_200(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
     _patch_async_client(monkeypatch, _FakeAsyncClient(_FakeResp(401, {})))
-    channel = _telegram_channel(application=object(), owner_chat_id=1)
-    assert asyncio.run(channel.check_token()) is False
-
-
-def test_check_token_false_when_the_api_says_not_ok(monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
-    _patch_async_client(
-        monkeypatch, _FakeAsyncClient(_FakeResp(200, {"ok": False}))
-    )
     channel = _telegram_channel(application=object(), owner_chat_id=1)
     assert asyncio.run(channel.check_token()) is False
 

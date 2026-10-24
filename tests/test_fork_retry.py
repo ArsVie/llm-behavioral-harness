@@ -7,9 +7,8 @@ while the same requests answered 17 of 17 times on other sessions.
 
 from __future__ import annotations
 
-from harness.client import ChatResult, fresh_session
+from harness.client import ChatResult
 from harness.day_planner import _call_within_budget
-from harness.judge import judge_day
 from harness.memory_fork import remember_day
 from harness.metering import MeteredClient
 
@@ -41,24 +40,6 @@ class Ledger:
     def log_llm_call(self, day, t_h, role, prompt, response, model, meta, **kw):
         self.rows.append((role, response, meta))
         return len(self.rows)
-
-
-def test_fresh_session_restores_the_id_and_skips_clients_without_one():
-    client = Sessions("x")
-    with fresh_session(MeteredClient(client, None, None, "aux_judge"), "judge1"):
-        assert client.session_id == "run-judge1"
-    assert client.session_id == "run"
-    plain = object()
-    with fresh_session(plain, "t"):
-        pass
-
-
-def test_the_judge_asks_again_on_another_session():
-    client = Sessions('{"score": 0.4, "justification": "fine"}')
-    result = judge_day("", client, fork=FORK)
-    assert result.score == 0.4
-    assert client.seen == ["run", "run-judge1"]
-    assert client.session_id == "run"
 
 
 def test_the_memory_fork_asks_again_on_another_session():

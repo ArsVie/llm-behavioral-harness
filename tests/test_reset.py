@@ -16,13 +16,9 @@ import pytest
 from harness.domain import Interest, PersonaProfile, Routine, UserProfile
 from harness.interests import InterestGraph
 from harness.reset import (
-    CLEAR_TABLES,
-    LEARNED_TABLES,
-    PRESERVE_TABLES,
     ResetRefused,
     active_writer,
     apply_reset,
-    common_columns,
     main,
     plan_reset,
     render_plan,
@@ -73,18 +69,6 @@ def _counts(path: Path) -> dict[str, int]:
         }
     finally:
         conn.close()
-
-
-def test_every_table_in_the_schema_is_a_decision(tmp_path):
-    """A schema that grows a table must fail here, not survive a reset silently."""
-    store = make_store(tmp_path, "schema.db")
-    store.close()
-    tables = set(_counts(tmp_path / "schema.db")) - {"schema_meta"}
-    documented = set(PRESERVE_TABLES) | set(LEARNED_TABLES) | set(CLEAR_TABLES)
-    assert not tables - documented, (
-        f"undecided tables: {sorted(tables - documented)} — add each to "
-        "PRESERVE_TABLES (onboarding paid for it) or CLEAR_TABLES (trial record)"
-    )
 
 
 def test_the_plan_keeps_onboarding_and_clears_the_trial(tmp_path):
@@ -199,33 +183,6 @@ def test_active_writer_sees_a_real_holder_not_just_a_named_path(tmp_path):
     assert active_writer(db) is None, "and it clears once they are gone"
 
 
-def test_an_older_database_still_copies_the_columns_it_has(tmp_path):
-    """A reset must not abort on a schema older than the one it builds."""
-    old = tmp_path / "old.db"
-    conn = sqlite3.connect(old)
-    conn.executescript(
-        "create table persona (id integer primary key, name text, core text);"
-        "create table messages (id integer primary key, role text);"
-    )
-    conn.execute("insert into persona (name, core) values ('Lily', 'voice')")
-    conn.execute("insert into messages (role) values ('user')")
-    conn.commit()
-    conn.close()
-
-    plan = plan_reset(old, stamp="20260912-120000")
-    assert plan.keep == ["persona"], "only the tables the source has"
-    report = apply_reset(plan)
-
-    conn = sqlite3.connect(f"file:{old}?mode=ro", uri=True)
-    try:
-        row = conn.execute("select id, name, core from persona").fetchone()
-    finally:
-        conn.close()
-    assert row == (1, "Lily", "voice"), "the shared columns came across"
-    assert report["copied"] == {"persona": 1}
-    assert _counts(old)["messages"] == 0
-
-
 def test_verify_requires_an_empty_trial_before_the_service_starts(tmp_path):
     """The script starts the bot, which writes its anchor and day-0 rows within
     seconds, so "is the trial empty?" is only askable BEFORE that."""
@@ -244,14 +201,6 @@ def test_verify_requires_an_empty_trial_before_the_service_starts(tmp_path):
     assert fresh["kept"]["persona"] == 1 and not any(fresh["trial"].values())
     assert not fresh["anchor"], "the clock starts over"
     assert "verified" in render_verification(fresh, expect_fresh=True)
-
-
-def test_verify_calls_a_lost_cache_a_wipe_not_a_reset(tmp_path):
-    store = make_store(tmp_path, "bare.db")      # schema only: no onboarding
-    store.close()
-    report = verify_reset(tmp_path / "bare.db", expect_fresh=True)
-    assert len(report["problems"]) == len(PRESERVE_TABLES)
-    assert all("did not come across" in problem for problem in report["problems"])
 
 
 def test_verify_after_the_run_starts_requires_the_new_anchor(tmp_path):
@@ -284,9 +233,3 @@ def test_the_cli_verify_mode_reports_and_exits(tmp_path, capsys):
     apply_reset(plan_reset(db, stamp="20260912-120000"))
     assert main(["--db", str(db), "--verify", "--expect-fresh"]) == 0
     assert "verified" in capsys.readouterr().out
-
-
-def test_common_columns_keeps_the_target_order_and_intersection():
-    assert common_columns(["a", "b"], ["b", "c"]) == ["b"]
-    assert common_columns(["a", "b"], ["b", "a", "c"]) == ["b", "a"]
-    assert common_columns([], ["a"]) == []

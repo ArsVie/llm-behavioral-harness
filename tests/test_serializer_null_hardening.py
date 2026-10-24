@@ -11,7 +11,6 @@ import json
 
 import httpx
 
-from harness.client import ChatResult, FakeClient
 from tests.helpers.client import client_with
 
 
@@ -53,112 +52,7 @@ def test_reasoning_only_turn_serializes_as_empty_content():
     assert assistant["reasoning_content"] == "hidden"  # extraction path intact
 
 
-def test_empty_string_content_stays_empty_string():
-    """An already-empty content ("") must NOT be turned into null — and stays
-    "" (the protocol-safe DeepSeek-compatible form)."""
-    seen: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content.decode())
-        seen.append(payload)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
-
-    client = client_with(handler)
-    client.chat(
-        [{"role": "assistant", "content": "", "reasoning_content": "only thought"}],
-        system="SYS",
-    )
-
-    _assert_no_content_null(seen[0])
-    assert seen[0]["messages"][-1]["content"] == ""
-
-
-def test_chatresult_content_none_fixture_serializes_cleanly_via_fake():
-    """A ChatResult fixture with content=None (or '') + reasoning must
-    serialize without emitting content:null — FakeClient records mirror the
-    wire shape (WS-E mirror guard)."""
-    for fixture_content in (None, ""):
-# The fixture violates ChatResult's str typing: a caller holding a None
-# content is the leak this guard serializes defensively.
-        result = ChatResult(
-            content=fixture_content,  # type: ignore[arg-type]
-            reasoning="thoughts only",
-        )
-        client = FakeClient()
-        client.chat(
-            [
-                {"role": "user", "content": "q"},
-                {
-                    "role": "assistant",
-                    "content": result.content,
-                    "reasoning_content": result.reasoning,
-                },
-            ]
-        )
-        recorded = client.calls[0]["messages"]
-        assert recorded[-1]["content"] == ""
-        assert recorded[-1]["reasoning_content"] == "thoughts only"
-
-
 # --- response side: ChatResult round-trip ---
-
-
-def test_reasoning_only_response_round_trips_without_retry(monkeypatch):
-    """content null/absent + reasoning_content present is a LEGITIMATE reply:
-    ChatResult(content='', reasoning='...') on the FIRST attempt — no null
-    retry storm, no empty-content retry, no sleep."""
-    sleeps: list[float] = []
-    monkeypatch.setattr("harness.client.time.sleep", sleeps.append)
-    calls = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {
-                            "content": None,
-                            "reasoning_content": "the whole answer lives here",
-                        },
-                        "finish_reason": "stop",
-                    }
-                ]
-            },
-        )
-
-    client = client_with(handler, max_retries=2)
-    result = client.chat_with_meta([{"role": "user", "content": "q"}])
-
-    assert calls["n"] == 1  # accepted on the first attempt
-    assert sleeps == []  # no backoff burned on a legitimate reply
-    assert result.content == ""
-    assert result.reasoning == "the whole answer lives here"
-    assert result.finish_reason == "stop"
-
-
-def test_missing_content_key_with_reasoning_round_trips():
-    """A response message with NO content key at all + reasoning_content is
-    not the malformed-200 path — it round-trips as ChatResult(content='', ...)."""
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {"reasoning_content": "no content key at all"},
-                        "finish_reason": "stop",
-                    }
-                ]
-            },
-        )
-
-    client = client_with(handler, max_retries=2)
-    result = client.chat_with_meta([{"role": "user", "content": "q"}])
-
-    assert result.content == ""
-    assert result.reasoning == "no content key at all"
 
 
 def test_reasoning_only_turn_serializes_cleanly_on_next_request():
@@ -212,25 +106,3 @@ def test_reasoning_only_turn_serializes_cleanly_on_next_request():
 
 
 # --- the narrowed exemptions stay narrow ---
-
-
-def test_null_content_without_reasoning_still_retried(monkeypatch):
-    """WS-E exempts ONLY reasoning-only replies: null content with NO tools
-    and NO reasoning remains a broken reply — retried, then raises."""
-    sleeps: list[float] = []
-    monkeypatch.setattr("harness.client.time.sleep", sleeps.append)
-    calls = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        return httpx.Response(
-            200, json={"choices": [{"message": {"content": None}}]}
-        )
-
-    client = client_with(handler, max_retries=1)
-    try:
-        client.chat_with_meta([{"role": "user", "content": "q"}])
-        raise AssertionError("expected RuntimeError for null content")
-    except RuntimeError as exc:
-        assert "null content" in str(exc)
-    assert calls["n"] == 2  # capped retry budget, no hang

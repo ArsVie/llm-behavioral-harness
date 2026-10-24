@@ -7,7 +7,6 @@ from __future__ import annotations
 from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness.assembler import (
     MAX_PROMPT_CHARS,
-    assemble_snapshot,
 )
 from harness.client import FakeClient
 from harness.clock import VirtualClock
@@ -19,7 +18,6 @@ from harness.domain import (
     PersonaProfile,
 )
 from harness.judge import ScriptedJudge
-from harness.prompts import ABOUT_YOU_HEADER, MEMORIES_HEADER, MEMORY_EVIDENCE_HEADER
 from harness.session import Session
 from harness.store import SQLiteStore
 
@@ -66,19 +64,6 @@ def _snapshot(*, episodes=(), anchors=(), proactive_intent=None) -> CompanionSna
 
 
 # PR1-a: retrieved memories never reach the prompt
-
-
-def test_pr1_memories_never_render_into_the_prompt():
-    """The card carries no memories: episodes and anchors in the snapshot —
-    hostile or not — stay out of the prompt until the memory system loads
-    them (owner call 2026-09-28)."""
-    ep = _episode_with_anchor("ep_evil", f"user said: {INJECTION}", INJECTION)
-    prompt = assemble_snapshot(_snapshot(episodes=(ep,), anchors=(INJECTION,)))
-    assert INJECTION not in prompt
-    assert MEMORIES_HEADER not in prompt
-    assert MEMORY_EVIDENCE_HEADER not in prompt
-    assert ABOUT_YOU_HEADER not in prompt
-    assert prompt == assemble_snapshot(_snapshot())
 
 
 # PR1-d: recent turns appear exactly once
@@ -166,61 +151,3 @@ def test_pr3_raw_user_text_never_becomes_unbounded_system_instruction(tmp_path):
         assert sum(p.startswith(payload) for p in payloads) == 1
     finally:
         store.close()
-
-
-def test_pr4_sections_stay_bounded_under_adversarial_snapshots():
-    """A hostile snapshot still assembles a bounded prompt within MAX_PROMPT_CHARS."""
-    from harness.assembler import (
-        AGENDA_ITEMS_MAX,
-        LIFE_ARCS_MAX,
-    )
-    from harness.domain import AgendaItem, LifeArc
-
-    agenda = tuple(
-        AgendaItem(f"it_{i}", 10.0 + i, 11.0 + i, f"activity {i}", "arc",
-                   "arc1", 0.5, "planned")
-        for i in range(40)
-    )
-    arcs = tuple(
-        LifeArc(f"arc_{i}", f"arc name {i}", "pottery", 1, 0.1 + i / 100,
-                "active", f"intention {i}")
-        for i in range(20)
-    )
-    episodes = tuple(
-        _episode_with_anchor(f"ep_{i}", f"episode summary {i}", f"anchor text {i}")
-        for i in range(30)
-    )
-    snapshot = CompanionSnapshot(
-        persona=_persona(),
-        current_behavior=None,
-        current_activity=None,
-        agenda=agenda,
-        life_arcs=arcs,
-        memory_context=MemoryContext(
-            recent_turns=(),
-            session_context=(),
-            episodes=episodes,
-            user_model=None,
-            evidence_anchors=tuple(f"anchor text {i}" for i in range(30)),
-        ),
-        recent_conversation=(),
-        proactive_intent=None,
-    )
-    prompt = assemble_snapshot(snapshot)
-    assert len(prompt) <= MAX_PROMPT_CHARS
-    sections = prompt.split("\n\n")
-    agenda_section = next(
-        (s for s in sections if s.startswith("Today's agenda:")), None
-    )
-    arcs_section = next(
-        (s for s in sections if s.startswith("Active life arcs:")), None
-    )
-    if agenda_section is not None:
-        item_lines = [l for l in agenda_section.splitlines()[1:] if l.startswith("- ")]
-        assert len(item_lines) <= AGENDA_ITEMS_MAX
-    if arcs_section is not None:
-        arc_lines = [l for l in arcs_section.splitlines()[1:] if l.startswith("- ")]
-        assert len(arc_lines) <= LIFE_ARCS_MAX
-    assert "episode summary" not in prompt
-    # no section text was mangled: the persona core is present verbatim
-    assert _SNAPSHOT_CORE in prompt

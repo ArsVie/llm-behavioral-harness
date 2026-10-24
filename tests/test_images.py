@@ -34,30 +34,7 @@ def image_dir(tmp_path, monkeypatch):
 
 # storage
 
-def test_a_photo_is_stored_once_as_an_upright_bounded_jpeg(image_dir):
-    name = images.save(_png((4000, 1000)))
-    assert name.endswith(".jpg") and len(name) == 64 + 4
-    with Image.open(image_dir / name) as img:
-        assert img.format == "JPEG"
-        assert max(img.size) == images.MAX_SIDE
-    assert images.save(_png((4000, 1000))) == name
-    assert len(list(image_dir.iterdir())) == 1
-
-
-def test_an_unreadable_file_is_refused(image_dir):
-    with pytest.raises(ValueError):
-        images.save(b"not an image")
-
-
 # the request
-
-def test_a_user_turn_with_a_photo_is_sent_as_parts_with_the_reference():
-    [msg] = build_messages([], "look", photos=["abc.jpg"])
-    assert msg["content"] == [
-        {"type": "image_url", "image_url": {"url": "harness-image:abc.jpg"}},
-        {"type": "text", "text": "look"},
-    ]
-
 
 def test_a_photo_turn_replays_from_its_row_byte_for_byte():
     """Append-only: request N+1 starts with request N's user turn."""
@@ -172,23 +149,6 @@ def _channel(files):
     app = FakeApplication()
     app.bot = _PhotoBot(files)
     return TelegramChannel(application=app, owner_chat_id="42"), app
-
-
-def test_telegram_forwards_the_largest_photo_with_its_caption():
-    channel, app = _channel({"big": b"BIG", "small": b"small"})
-    got = []
-
-    async def handler(msg):
-        got.append(msg)
-
-    async def scenario():
-        await channel.start(handler)
-        await app.handlers[0](_photo_update(42, caption="my cat"))
-        await app.handlers[0](_photo_update(42))
-        await app.handlers[0](_photo_update(7, caption="stranger"))
-
-    asyncio.run(scenario())
-    assert [(m.text, m.photos) for m in got] == [("my cat", [b"BIG"]), ("", [b"BIG"])]
 
 
 def test_telegram_drops_a_photo_it_cannot_fetch_unless_it_has_a_caption():

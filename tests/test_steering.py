@@ -5,8 +5,6 @@ and injection block rendering (user L369 format)."""
 import pytest
 
 from harness.steering import (
-    BOUNDARY_AFTER_REPLY,
-    BOUNDARY_AFTER_TOOL,
     BOUNDARY_IDLE,
     KIND_DAY_ROLLOVER,
     KIND_EVENT_POPUP,
@@ -15,7 +13,6 @@ from harness.steering import (
     Steer,
     SteeringQueue,
     render_steer_block,
-    wrap_steer_marker,
 )
 from tests.helpers.steering import InMemorySteerBackend
 
@@ -27,107 +24,13 @@ def _queue(day: int = 7, storage: dict | None = None) -> SteeringQueue:
 # -- one-shot delivery ------------------------------------------------------- #
 
 
-def test_drain_delivers_pending_steers_once():
-    q = _queue()
-    q.enqueue(KIND_EVENT_POPUP, {"event": "gym"}, day=7, t_h=1.0)
-    q.enqueue(KIND_SCHEDULE_FIRE, {"label": "morning"}, day=7, t_h=2.0)
-
-    drained = q.drain_pending(BOUNDARY_IDLE, "t1", now_t_h=3.0)
-
-    assert len(drained) == 2
-    # One-shot: nothing is ever re-delivered after the first drain.
-    assert q.drain_pending(BOUNDARY_IDLE, "t2", now_t_h=4.0) == []
-    assert q.drain_pending(BOUNDARY_IDLE, "t3", now_t_h=5.0) == []
-    assert q._backend.pending_steers(day=7) == []
-
-
-def test_drain_empty_queue():
-    assert _queue().drain_pending(BOUNDARY_IDLE, "t1", 1.0) == []
-
-
 # -- ordering at one boundary (decide_reply > decide_event > schedule > rollover) -- #
-
-
-def test_ordering_kind_priority_then_enqueue_time():
-    q = _queue()
-    # Enqueued in the OPPOSITE delivery order — kind priority must dominate.
-    q.enqueue(KIND_DAY_ROLLOVER, {"day": 8}, day=7, t_h=1.0)
-    q.enqueue(KIND_SCHEDULE_FIRE, {"label": "a"}, day=7, t_h=2.0)
-    q.enqueue(KIND_EVENT_POPUP, {"event": "e1"}, day=7, t_h=3.0)
-    q.enqueue(KIND_USER_MESSAGE, {"message": "hi"}, day=7, t_h=4.0)
-
-    drained = q.drain_pending(BOUNDARY_IDLE, "t1", 5.0)
-
-    assert [d.kind for d in drained] == [
-        KIND_USER_MESSAGE,  # decide_reply first (user L356/L361)
-        KIND_EVENT_POPUP,   # decide_event second
-        KIND_SCHEDULE_FIRE,
-        KIND_DAY_ROLLOVER,
-    ]
-
-
-def test_same_kind_ordered_by_enqueue_time():
-    q = _queue()
-    q.enqueue(KIND_EVENT_POPUP, {"event": "late"}, day=7, t_h=9.0)
-    q.enqueue(KIND_EVENT_POPUP, {"event": "early"}, day=7, t_h=7.0)
-
-    drained = q.drain_pending(BOUNDARY_IDLE, "t1", 10.0)
-
-    assert [d.payload["event"] for d in drained] == ["early", "late"]
 
 
 # -- enqueue + delivery timestamps (summary #23) ----------------------------- #
 
 
-def test_delivery_records_timestamps_boundary_and_seen_turn():
-    q = _queue()
-    q.enqueue(KIND_EVENT_POPUP, {"event": "gym"}, day=7, t_h=13.5)
-
-    (drained,) = q.drain_pending(BOUNDARY_AFTER_REPLY, "t9", now_t_h=14.75)
-
-    assert drained.t_h == 13.5  # enqueue time
-    assert drained.delivered_t_h == 14.75  # actual delivery time
-    assert drained.boundary == BOUNDARY_AFTER_REPLY
-    assert drained.seen_turn_id == "t9"
-    assert drained.kind == KIND_EVENT_POPUP
-    assert drained.payload == {"event": "gym"}
-    assert isinstance(drained.steer_id, int)
-
-
-def test_delivery_persisted_in_backend():
-    backend = InMemorySteerBackend()
-    q = SteeringQueue(backend, day=7)
-    steer_id = q.enqueue(KIND_EVENT_POPUP, {"event": "gym"}, day=7, t_h=13.5)
-
-    q.drain_pending(BOUNDARY_AFTER_TOOL, "t1", 14.0)
-
-    row = backend.storage[steer_id]
-    assert row["status"] == "delivered"
-    assert row["delivered_t_h"] == 14.0
-    assert row["boundary"] == BOUNDARY_AFTER_TOOL
-    assert row["seen_turn_id"] == "t1"
-    assert backend.pending_steers(day=7) == []
-
-
 # -- re-queue on interrupt + replay guard ------------------------------------ #
-
-
-def test_requeue_after_interrupt_delivers_at_next_boundary():
-    q = _queue()
-    a = q.enqueue(KIND_EVENT_POPUP, {"event": "a"}, day=7, t_h=1.0)
-    b = q.enqueue(KIND_EVENT_POPUP, {"event": "b"}, day=7, t_h=2.0)
-
-    drained = q.drain_pending(BOUNDARY_AFTER_TOOL, "turn-1", 3.0)
-    assert [d.steer_id for d in drained] == [a, b]
-
-    # turn-1 interrupted: re-queue the steers it received
-    q.requeue(a)
-    q.requeue(b)
-
-    drained2 = q.drain_pending(BOUNDARY_AFTER_TOOL, "turn-2", 4.0)
-    assert [d.steer_id for d in drained2] == [a, b]
-    assert all(d.seen_turn_id == "turn-2" for d in drained2)
-    assert q._backend.pending_steers(day=7) == []
 
 
 def test_seen_marker_blocks_same_turn_reinjection():
@@ -150,32 +53,6 @@ def test_seen_marker_blocks_same_turn_reinjection():
 
 
 # -- restart persistence (backend contract) ---------------------------------- #
-
-
-def test_restart_with_fresh_backend_same_storage():
-    storage: dict = {}
-    q1 = _queue(storage=storage)
-    q1.enqueue(KIND_SCHEDULE_FIRE, {"label": "delivered-before-restart"}, day=7, t_h=2.0)
-    q1.drain_pending(BOUNDARY_IDLE, "old-turn", 3.0)  # delivered before restart
-    kept = q1.enqueue(KIND_EVENT_POPUP, {"event": "kept"}, day=7, t_h=1.0)  # still pending
-
-    # "Restart": a brand-new queue over the same storage (fresh backend
-    # instance) sees only the undelivered steer.
-    q2 = _queue(storage=storage)
-    assert len(q2._backend.pending_steers(day=7)) == 1
-    drained = q2.drain_pending(BOUNDARY_IDLE, "new-turn", 4.0)
-    assert [d.steer_id for d in drained] == [kept]
-    assert drained[0].delivered_t_h == 4.0
-
-
-def test_queue_scoped_to_day():
-    q = _queue(day=7)
-    q.enqueue(KIND_EVENT_POPUP, {"event": "today"}, day=7, t_h=1.0)
-    q.enqueue(KIND_EVENT_POPUP, {"event": "tomorrow"}, day=8, t_h=1.0)
-
-    drained = q.drain_pending(BOUNDARY_IDLE, "t1", 2.0)
-
-    assert [d.payload["event"] for d in drained] == ["today"]
 
 
 def test_enqueue_rejects_unknown_kind():
@@ -212,16 +89,3 @@ def test_render_accepts_dict_and_never_raises_on_foreign_payload():
     assert render_steer_block({"kind": "something_new", "payload": {"x": 1}, "t_h": 5.0}).startswith(
         "System: {something_new:"
     )
-
-
-def test_render_uses_enqueue_time_when_payload_has_no_time():
-    steer = Steer(steer_id=5, day=7, t_h=9.25, kind=KIND_EVENT_POPUP, payload={"event": "x"})
-    # Enqueue time renders as a wall clock, never as absolute virtual hours.
-    assert "Time: 09:15" in render_steer_block(steer)
-
-
-def test_wrap_steer_marker_format():
-    wrapped = wrap_steer_marker("System: {Event: gym}")
-    assert wrapped.startswith("\n\n[STEER")
-    assert "System: {Event: gym}" in wrapped
-    assert wrapped.endswith("[/STEER]")

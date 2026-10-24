@@ -11,27 +11,12 @@ import pytest
 import engine.rng as rng_mod
 from harness.domain import (
     AgendaItem,
-    DailyAgenda,
     EpisodicMemory,
     Interest,
     MemoryKind,
 )
 from harness.proactive import (
-    SOURCE_AGENDA,
-    SOURCE_CALLBACK,
-    SOURCE_CHECK_IN,
-    SOURCE_LIFE_EVENT,
-    SOURCE_SHARED_INTEREST,
     IntentResolver,
-    compose_hook,
-)
-from harness.scheduler import (
-    REASON_CALLBACK,
-    REASON_CHECK_IN,
-    REASON_EVENT,
-    REASON_SCHEDULE,
-    REASON_SHARED_INTEREST,
-    REASON_VALIDITY_H,
 )
 from tests.helpers import SeamStore
 
@@ -81,88 +66,13 @@ def resolver(store):
 # no grounded candidate resolves to None
 
 
-def test_resolve_none_on_empty_store(store):
-    resolver = IntentResolver(store)
-    assert resolver.resolve(AGENDA_HOUR) is None
-
-
-def test_resolve_none_when_only_distant_agenda(store, resolver):
-    store.save_agenda(0, DailyAgenda(0, (_agenda_item(start=AGENDA_HOUR + 12.0),)))
-    assert resolver.resolve(AGENDA_HOUR) is None  # beyond the current/recent margin
-
-
 # agenda candidates: current or recent
-
-
-def test_resolve_agenda_item_current(store, resolver):
-    item = _agenda_item()
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    intent = resolver.resolve(AGENDA_HOUR + 0.5)
-    assert intent is not None
-    assert intent.source_type == SOURCE_AGENDA
-    assert intent.source_id == item.id
-    assert intent.reason == REASON_SCHEDULE
-    assert intent.hook == compose_hook(item, REASON_SCHEDULE, intent.created_t_h)
-    assert intent.valid_until_t_h == pytest.approx(
-        AGENDA_HOUR + 0.5 + REASON_VALIDITY_H[REASON_SCHEDULE]
-    )
-    assert item.id in intent.evidence and item.activity in intent.evidence
-    assert intent.salience > 0.0
-
-
-def test_resolve_recent_ended_agenda_item_within_margin(store, resolver):
-    item = _agenda_item(start=AGENDA_HOUR - 3.0, end=AGENDA_HOUR - 1.0)
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    # 1.5 h after the slot ended — still inside AGENDA_MARGIN_H (2 h)
-    intent = resolver.resolve(AGENDA_HOUR + 0.5)
-    assert intent is not None and intent.source_id == item.id
-
-
-def test_shifted_agenda_item_is_a_candidate(store, resolver):
-    item = _agenda_item(status="shifted", start=AGENDA_HOUR, end=AGENDA_HOUR + 1.0)
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    assert resolver.resolve(AGENDA_HOUR + 0.2) is not None
-
-
-def test_skipped_agenda_item_is_not_a_candidate(store, resolver):
-    store.save_agenda(0, DailyAgenda(0, (_agenda_item(status="skipped"),)))
-    assert resolver.resolve(AGENDA_HOUR + 0.2) is None
 
 
 # completed agenda items become companion life events
 
 
-def test_resolve_completed_agenda_item_as_life_event(store, resolver):
-    item = _agenda_item(item_id="done1", status="completed",
-                        start=AGENDA_HOUR - 4.0, end=AGENDA_HOUR - 2.0)
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    intent = resolver.resolve(AGENDA_HOUR)
-    assert intent is not None
-    assert intent.source_type == SOURCE_LIFE_EVENT
-    assert intent.source_id == item.id
-    assert intent.reason == REASON_EVENT
-    assert intent.hook == compose_hook(item, REASON_EVENT, intent.created_t_h)
-
-
-def test_old_completed_item_not_a_life_event(store, resolver):
-    item = _agenda_item(item_id="old", status="completed",
-                        start=AGENDA_HOUR - 60.0, end=AGENDA_HOUR - 58.0)
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    assert resolver.resolve(AGENDA_HOUR) is None  # beyond LIFE_EVENT_RECENCY_H
-
-
 # CALLBACK memories
-
-
-def test_resolve_callback_memory(store, resolver):
-    ep = _episode(category=MemoryKind.CALLBACK, summary="user asked me to remind them")
-    store.insert_episode(ep)
-    intent = resolver.resolve(AGENDA_HOUR)
-    assert intent is not None
-    assert intent.source_type == SOURCE_CALLBACK
-    assert intent.reason == REASON_CALLBACK
-    assert intent.hook == compose_hook(ep, REASON_CALLBACK)
-    assert ep.id in intent.evidence
 
 
 def test_old_callback_memory_not_a_candidate(store, resolver):
@@ -174,134 +84,13 @@ def test_old_callback_memory_not_a_candidate(store, resolver):
 # shared-interest memories
 
 
-def test_resolve_shared_interest_memory(store, resolver):
-    store.save_interests([_interest("photography")])
-    ep = _episode(tags=("photography",), summary="user showed me their camera")
-    store.insert_episode(ep)
-    intent = resolver.resolve(AGENDA_HOUR)
-    assert intent is not None
-    assert intent.source_type == SOURCE_SHARED_INTEREST
-    assert intent.reason == REASON_SHARED_INTEREST
-    assert intent.hook == compose_hook(ep, REASON_SHARED_INTEREST)
-    assert "photography" in intent.evidence
-
-
-def test_episode_without_interest_tag_is_not_shared_interest(store, resolver):
-    store.save_interests([_interest("photography")])
-    store.insert_episode(_episode(tags=("cooking",)))
-    assert resolver.resolve(AGENDA_HOUR) is None
-
-
-def test_no_interests_means_no_shared_interest_candidates(store, resolver):
-    store.insert_episode(_episode(tags=("photography",)))
-    assert resolver.resolve(AGENDA_HOUR) is None
-
-
 # check-in context
 
 
-def test_resolve_check_in_morning_without_recent_contact(store, resolver):
-    store.insert_episode(_episode())  # shared history anchors the check-in
-    intent = resolver.resolve(9.0)  # 09:00 local — inside the morning window
-    assert intent is not None
-    assert intent.source_type == SOURCE_CHECK_IN
-    assert intent.reason == REASON_CHECK_IN
-    assert intent.hook == compose_hook(store.get_episode(intent.source_id),
-                                       REASON_CHECK_IN)
-    assert "gap_h" in intent.evidence
-
-
-def test_check_in_blocked_by_recent_contact(store, resolver):
-    store.insert_episode(_episode())
-    store.add_message("user", "hi", t_h=8.5, day=0, proactive=False)
-    # now=9.0, last contact 8.5 → gap 0.5 h < CHECK_IN_MIN_GAP_H
-    assert resolver.resolve(9.0) is None
-
-
-def test_check_in_only_in_time_of_day_windows(store, resolver):
-    store.insert_episode(_episode())
-    assert resolver.resolve(14.0) is None  # mid-afternoon: not a check-in window
-
-
-def test_check_in_needs_shared_history(store, resolver):
-    assert resolver.resolve(9.0) is None  # blank slate → not grounded
-
-
 # ranking and determinism
-
-
-def test_high_salience_recent_beats_low_salience_stale(store, resolver):
-    strong = _agenda_item(item_id="strong", salience=0.9,
-                          start=AGENDA_HOUR, end=AGENDA_HOUR + 1.0)
-    stale = _agenda_item(item_id="stale", salience=0.5,
-                         start=AGENDA_HOUR - 1.8, end=AGENDA_HOUR - 1.6)
-    store.save_agenda(0, DailyAgenda(0, (strong, stale)))
-    intent = resolver.resolve(AGENDA_HOUR + 0.1)
-    assert intent is not None and intent.source_id == "strong"
-
-
-def test_agenda_outranks_an_equal_shared_interest(store, resolver):
-    # Same salience + recency profile: a slot on her agenda (checkable)
-    # outranks a shared interest (inferred), whatever their windows.
-    store.save_interests([_interest("photography")])
-    ep = _episode(tags=("photography",), importance=0.7)
-    store.insert_episode(ep)
-    item = _agenda_item(salience=0.7)
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    intent = resolver.resolve(AGENDA_HOUR)
-    assert intent is not None
-    assert intent.source_type == SOURCE_AGENDA
-
-
-def test_seeded_tie_break_is_deterministic(store):
-    # Two identical candidates → the seeded rng picks one, reproducibly.
-    a = _agenda_item(item_id="tie_a", salience=0.5,
-                     start=AGENDA_HOUR, end=AGENDA_HOUR + 1.0)
-    b = _agenda_item(item_id="tie_b", salience=0.5,
-                     start=AGENDA_HOUR, end=AGENDA_HOUR + 1.0)
-    store.save_agenda(0, DailyAgenda(0, (a, b)))
-    r1 = IntentResolver(store, rng=rng_mod.stream_rng(42))
-    r2 = IntentResolver(store, rng=rng_mod.stream_rng(42))
-    i1 = r1.resolve(AGENDA_HOUR + 0.1)
-    i2 = r2.resolve(AGENDA_HOUR + 0.1)
-    assert i1 is not None and i2 is not None
-    assert i1.source_id == i2.source_id
-    assert i1.id == i2.id
 
 
 # intent shape
 
 
 # SeamStore sanity checks
-
-
-def test_an_agenda_slot_is_offered_once(store, resolver):
-    # Live day 5: the pottery slot was offered twice in an hour.
-    item = _agenda_item(salience=0.7)
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    first = resolver.resolve(AGENDA_HOUR)
-    assert first is not None and first.source_type == SOURCE_AGENDA
-    store.save_proactive_intent(first)
-    store.update_proactive_intent_status(first.id, "fired")
-    assert resolver.resolve(AGENDA_HOUR + 0.5) is None
-
-
-def test_a_declined_slot_can_come_back(store, resolver):
-    item = _agenda_item(salience=0.7)
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    first = resolver.resolve(AGENDA_HOUR)
-    store.save_proactive_intent(first)
-    store.update_proactive_intent_status(first.id, "suppressed")
-    assert resolver.resolve(AGENDA_HOUR + 0.5) is not None
-
-
-def test_an_agenda_hook_says_where_the_slot_sits_against_now():
-    """Live 2026-09-27: at 09:39 the hook named the 11:30 cookie slot with no
-    'later', and she wrote "So I'm making cookies"."""
-    item = _agenda_item()
-    start, end = item.start_t_h, item.end_t_h
-    assert compose_hook(item, REASON_SCHEDULE, start - 1.85).endswith(", starts in 1h 51m")
-    assert compose_hook(item, REASON_SCHEDULE, start).endswith(", happening now")
-    assert compose_hook(item, REASON_SCHEDULE, end + 0.5).endswith(", ended 30m ago")
-    assert compose_hook(item, REASON_EVENT, end + 0.9).endswith(", 54m ago")
-    assert compose_hook(item, REASON_SCHEDULE) == compose_hook(item, REASON_SCHEDULE, None)

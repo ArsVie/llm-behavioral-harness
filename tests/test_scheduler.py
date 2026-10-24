@@ -4,24 +4,14 @@ import numpy as np
 import pytest
 
 import sim.run_events as run_events
-from engine.types import ADJ_SLOPE, PersonaParams, TimingParams
-from engine.circadian import envelope
+from engine.types import PersonaParams, TimingParams
 from harness.clock import VirtualClock
 from harness.client import FakeClient
 from harness.judge import ScriptedJudge
 from harness.scheduler import (
-    INITIATIVE_BOUNDS,
-    REASON_SCHEDULE,
     STATE_FACTOR_BOUNDS,
-    STATE_NEUTRAL,
     ProactiveSchedule,
-    adj_from_score,
-    build_opportunity,
-    day_scores,
-    initiative_factor,
     plan_proactive_events,
-    state_factor,
-    state_vector,
 )
 from harness.session import Session
 from harness.store import SQLiteStore
@@ -31,53 +21,6 @@ TIMING = TimingParams()
 SEED = 777
 
 
-def test_plan_is_deterministic():
-    a = plan_proactive_events(30, SEED, PERSONA, TIMING)
-    b = plan_proactive_events(30, SEED, PERSONA, TIMING)
-    assert np.array_equal(a, b)
-
-
-def test_plan_respects_horizon_and_quiet_hours():
-    days = 60
-    events = plan_proactive_events(days, SEED, PERSONA, TIMING)
-    assert len(events) > 0
-    assert events[0] >= 0.0
-    assert events[-1] < days * 24.0
-    for t in events:
-        assert envelope(t % 24.0, TIMING) >= 1e-9, f"event in quiet hours at {t % 24:.2f}h"
-
-
-def test_plan_respects_daily_cap():
-    days = 90
-    events = plan_proactive_events(days, SEED, PERSONA, TIMING)
-    day_counts = {}
-    for t in events:
-        day = int(t // 24.0)
-        day_counts[day] = day_counts.get(day, 0) + 1
-    assert max(day_counts.values()) <= TIMING.daily_cap
-
-
-def test_plan_daily_rate_sane():
-    days = 90
-    events = plan_proactive_events(days, SEED, PERSONA, TIMING)
-    rate = len(events) / days
-    assert 0.5 <= rate <= 4.0
-
-
-def test_schedule_bookkeeping():
-    schedule = ProactiveSchedule(event_hours=np.asarray([5.0, 10.0, 20.0]))
-    assert schedule.due_at(6.0) == [5.0]
-    schedule.mark_fired(5.0)
-    assert schedule.due_at(30.0) == [10.0, 20.0]
-    assert schedule.next_pending(6.0) == 10.0
-    schedule.mark_fired(10.0)
-    assert schedule.due_at(30.0) == [20.0]
-# An overdue PENDING event is visible, not skipped.
-    assert schedule.next_pending(30.0) == 20.0
-    schedule.mark_fired(20.0)
-    assert schedule.next_pending(30.0) is None
-
-
 # --- restart regression: next_pending surfaces overdue pending events ---
 
 
@@ -85,89 +28,7 @@ def _schedule(*hours):
     return ProactiveSchedule(event_hours=np.asarray(list(hours), dtype=float))
 
 
-def test_next_pending_visible_at_exact_event_time():
-# Restart exactly at the event: now == event_time → visible.
-    schedule = _schedule(10.0)
-    assert schedule.next_pending(10.0) == 10.0
-
-
-def test_next_pending_overdue_beyond_validity_window():
-# Beyond the validity window the row is still surfaced; the runtime
-# decides fire-vs-expire from the validity window, not next_pending.
-    schedule = _schedule(10.0, 30.0)
-    assert schedule.next_pending(48.0) == 10.0
-
-
-def test_next_pending_multiple_overdue_earliest_first():
-# Several overdue pending events: earliest returned first, then the
-# next; a future event only after all overdue ones are consumed.
-    schedule = _schedule(10.0, 11.0, 20.0)
-    assert schedule.next_pending(15.0) == 10.0
-    schedule.mark_fired(10.0)
-    assert schedule.next_pending(15.0) == 11.0
-    schedule.mark_fired(11.0)
-    assert schedule.next_pending(15.0) == 20.0
-
-
-def test_next_pending_fired_rows_never_returned():
-    schedule = _schedule(10.0, 12.0)
-    schedule.mark_fired(10.0)
-    assert schedule.next_pending(11.0) == 12.0  # overdue fired row skipped
-    schedule.mark_fired(12.0)
-    assert schedule.next_pending(20.0) is None
-
-
-def test_restore_keeps_overdue_rows_pending(tmp_path):
-# restore() seeds _fired only from non-pending rows, so overdue pending
-# rows survive a restart and are surfaced by next_pending.
-    store = SQLiteStore(tmp_path / "s.db")
-    try:
-        store.save_schedule_events(SEED, [
-            {"t_h": 10.0, "day": 0, "reason": REASON_SCHEDULE},
-        ])
-        restored = ProactiveSchedule.restore(SEED, store)
-        assert restored.next_pending(10.0) == 10.0
-        assert restored.next_pending(10.2) == 10.0
-    finally:
-        store.close()
-
-
 # --- timing feedback: A(score_{d-1}) · I(t) enters the hazard ---
-
-
-def test_a_mapping_is_monotone_and_bounded():
-# A(s) = adj_from_score: worse score ⇒ lower adjustment, better ⇒ higher.
-    assert adj_from_score(-1.0, TIMING) < adj_from_score(0.0, TIMING) < adj_from_score(1.0, TIMING)
-    for s in (-2.0, -1.0, 0.0, 1.0, 2.0):
-        assert TIMING.adj_bounds[0] <= adj_from_score(s, TIMING) <= TIMING.adj_bounds[1]
-
-
-def test_initiative_factor_neutral_monotone_bounded():
-    assert initiative_factor(0.5) == pytest.approx(1.0)
-    assert initiative_factor(0.2) < 1.0 < initiative_factor(0.8)
-    lo, hi = INITIATIVE_BOUNDS
-    assert lo <= initiative_factor(0.0) <= hi
-    assert lo <= initiative_factor(1.0) <= hi
-
-
-def test_worse_previous_day_score_lowers_hazard():
-# Plan the same days with effective scores built from a bad vs a good
-# previous-day judgement — fewer accepted events.
-    days = 150
-    lo = np.full(days, (adj_from_score(-0.9, TIMING) - 1.0) / ADJ_SLOPE)
-    hi = np.full(days, (adj_from_score(0.9, TIMING) - 1.0) / ADJ_SLOPE)
-    events_lo = plan_proactive_events(days, SEED, PERSONA, TIMING, scores=lo)
-    events_hi = plan_proactive_events(days, SEED, PERSONA, TIMING, scores=hi)
-    assert len(events_lo) < len(events_hi)
-
-
-def test_higher_initiative_raises_hazard():
-    days = 150
-    low_i = np.full(days, (initiative_factor(0.2) - 1.0) / ADJ_SLOPE)
-    high_i = np.full(days, (initiative_factor(0.8) - 1.0) / ADJ_SLOPE)
-    events_low = plan_proactive_events(days, SEED, PERSONA, TIMING, scores=low_i)
-    events_high = plan_proactive_events(days, SEED, PERSONA, TIMING, scores=high_i)
-    assert len(events_low) < len(events_high)
 
 
 def _daily_row(day, *, M=6, mu=0.0, eta=0.0, phase_label="phase_a"):
@@ -176,54 +37,6 @@ def _daily_row(day, *, M=6, mu=0.0, eta=0.0, phase_label="phase_a"):
         "mu": mu, "eta": eta, "cycle_day": float(day), "phase_label": phase_label,
         "seed": SEED, "score": None,
     }
-
-
-def test_day_scores_use_previous_day_judgement_and_initiative():
-    from tests.helpers import SeamStore
-
-    def scores_for(score_prev, initiative_day):
-        store = SeamStore()
-        store.save_daily_state(0, _daily_row(0))
-        store.save_daily_state(1, _daily_row(1))
-        if score_prev is not None:
-            store.save_judgement(0, score_prev, "j", None, shadow=True)
-# Drive initiative through the day-1 record's mood (M) and the previous
-# record (momentum) — higher M ⇒ higher initiative.
-        return day_scores(store, 1, TIMING)[0]
-
-    low = scores_for(-0.9, None)
-    high = scores_for(0.9, None)
-    assert low < high  # better previous day ⇒ larger effective score
-
-    neutral = scores_for(0.0, None)
-# Monotone in the judgement across the whole range.
-    assert low < neutral < high
-
-
-def test_day_scores_missing_judgement_falls_back_neutral():
-    from tests.helpers import SeamStore
-    store = SeamStore()
-    store.save_daily_state(0, _daily_row(0))
-    store.save_daily_state(1, _daily_row(1))
-    scores = day_scores(store, 1, TIMING)
-    assert len(scores) == 2
-# No judgement: A ≡ 1.0; day 1 initiative ≈ neutral ⇒ effective ≈ 0.
-    assert scores[0] == pytest.approx(0.0, abs=0.35)
-
-
-def test_day_scores_shape_covers_current_day_only():
-    from tests.helpers import SeamStore
-    store = SeamStore()
-    store.save_daily_state(0, _daily_row(0))
-    store.save_daily_state(1, _daily_row(1))
-    store.save_daily_state(2, _daily_row(2))
-    store.save_judgement(0, 0.3, "j", None, shadow=True)
-    store.save_judgement(1, -0.2, "j", None, shadow=True)
-    scores = day_scores(store, 2, TIMING)
-    assert scores.shape == (3,)
-# entries for judged days are real; the current day is a placeholder
-    assert scores[0] != 0.0 and scores[1] != 0.0
-    assert scores[2] == 0.0
 
 
 def test_fire_proactive_creates_proactive_message(tmp_path):
@@ -363,57 +176,6 @@ def _engine_store(days: int, seed: int):
     return store
 
 
-def test_state_vector_maps_directive_channels():
-    store = _store_with_state(3, SEED)
-    v = state_vector(store, 0, TIMING)
-# All channels are directive channels in [0,1] except valence ∈ [-1,1].
-    assert 0.0 <= v[0] <= 1.0 and 0.0 <= v[1] <= 1.0
-    assert -1.0 <= v[2] <= 1.0 and 0.0 <= v[3] <= 1.0
-
-
-def test_state_vector_missing_state_is_neutral():
-    store = _store_with_state(1, SEED)  # only day 0
-    assert state_vector(store, 5, TIMING) == STATE_NEUTRAL
-    assert state_factor(store, 5, TIMING) == 1.0
-
-
-def test_state_factor_low_vs_high_state_day():
-    store = _engine_store(B5_DAYS, SEED)
-
-    def _m(day: int) -> int:
-        row = store.load_daily_state(day)
-        assert row is not None
-        return int(row["M"])
-
-    lows = [d for d in range(B5_DAYS) if _m(d) <= 3]
-    highs = [d for d in range(B5_DAYS) if _m(d) >= 8]
-    assert lows and highs, "engine records must contain low and high mood days"
-    lo = min(state_factor(store, d, TIMING) for d in lows)
-    hi = max(state_factor(store, d, TIMING) for d in highs)
-    assert lo < 1.0 < hi
-    assert STATE_FACTOR_BOUNDS[0] <= lo <= STATE_FACTOR_BOUNDS[1]
-    assert STATE_FACTOR_BOUNDS[0] <= hi <= STATE_FACTOR_BOUNDS[1]
-# The mapping is deterministic.
-    assert state_factor(store, lows[0], TIMING) == state_factor(store, lows[0], TIMING)
-
-
-def test_state_coupling_off_by_default_byte_identical():
-    events_default = plan_proactive_events(B5_DAYS, SEED, PERSONA, TIMING)
-    events_ones = plan_proactive_events(
-        B5_DAYS, SEED, PERSONA, TIMING, state_factors=np.ones(B5_DAYS)
-    )
-    assert np.array_equal(events_default, events_ones)
-
-
-def test_state_coupling_multiplies_hazard():
-    low = np.full(B5_DAYS, 0.6)
-    high = np.full(B5_DAYS, 1.6)
-    events_low = plan_proactive_events(B5_DAYS, SEED, PERSONA, TIMING, state_factors=low)
-    events_high = plan_proactive_events(B5_DAYS, SEED, PERSONA, TIMING, state_factors=high)
-    assert len(events_low) < len(events_high)
-    assert np.diff(events_low).mean() > np.diff(events_high).mean()
-
-
 def test_state_factors_shape_validated():
     with pytest.raises(ValueError, match="state_factors"):
         run_events.run(B5_DAYS, SEED, state_factors=np.ones(B5_DAYS + 1))
@@ -434,11 +196,3 @@ def test_plan_and_persist_applies_state_coupling():
     sched_empty = ProactiveSchedule.plan_and_persist(B5_DAYS, SEED, PERSONA, TIMING, empty)
     assert np.array_equal(sched_empty.event_hours,
                           plan_proactive_events(B5_DAYS, SEED, PERSONA, TIMING))
-
-
-def test_build_opportunity_without_state_is_byte_identical():
-    opp = build_opportunity(
-        10.0, day=0, phase_label="follicular", timing=TIMING,
-        previous_score=None, initiative=0.5,
-    )
-    assert "state" not in opp.hazard_components

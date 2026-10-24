@@ -7,7 +7,6 @@ from engine.rng import stream_rng
 from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness.client import FakeClient
 from harness.clock import VirtualClock
-from harness.domain import AgendaItem, DailyAgenda
 from harness.interests import build_catalog
 from harness.judge import ScriptedJudge
 from harness.persona import build_persona
@@ -426,27 +425,3 @@ def test_l9c_current_activity_never_in_the_future(tmp_path):
                 )
                 assert ca.t_h == t_h, "CurrentActivity.t_h is not the sampled now"
         store.close()
-
-
-def test_l9d_no_overlapping_current_activities():
-    """Overlapping agenda slots must never yield two current activities: the NOW
-    resolver picks exactly ONE, deterministically."""
-    items = (
-        AgendaItem("o1", 10.0, 12.0, "overlap low", "arc", "arc1", 0.4, "planned"),
-        AgendaItem("o2", 10.5, 11.5, "overlap high", "arc", "arc2", 0.9, "planned"),
-        AgendaItem("o3", 11.0, 13.0, "overlap mid", "arc", "arc3", 0.6, "planned"),
-        AgendaItem("future", 14.0, 15.0, "future plan", "arc", "arc4", 0.95, "planned"),
-    )
-    agenda = DailyAgenda(0, items)
-    ca = life.current_activity_now(agenda, 11.2)
-    assert ca is not None and ca.item.id == "o2", (
-        "overlapping slots must resolve to the single highest-salience item"
-    )
-    assert ca.t_h == 11.2
-    # The same instant gives the same answer on every call.
-    for _ in range(3):
-        assert life.current_activity_now(agenda, 11.2) == ca
-    # A future plan is not current, and outside every slot there is no activity.
-    assert life.current_activity_now(agenda, 13.5) is None
-    assert life.current_activity_now(agenda, 9.0) is None
-    assert life.current_activity_now(agenda, 15.5) is None

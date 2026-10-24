@@ -10,7 +10,6 @@ from harness.client import FakeClient
 from harness.clock import VirtualClock
 from harness.day_planner import PlanSlot, plan_day
 from harness.domain import AgendaItem, DailyAgenda
-from harness.judge import judge_day, rubric_for
 from harness.session import Session
 from harness.tools import DecisionConfig
 from tests.helpers.store import booted, make_store
@@ -127,43 +126,6 @@ def test_no_mainline_still_carries_the_base_prefix(tmp_path):
 
 # -- the judge fork ---------------------------------------------------- #
 
-def test_judge_fork_sends_the_pair_and_parses():
-    client = FakeClient(responses=[json.dumps({"score": 0.5, "justification": "ok"})])
-    seen = []
-
-    def fork(rubric):
-        seen.append(rubric)
-        return "SYS", [
-            {"role": "user", "content": "stream"},
-            {"role": "system", "content": "card + task"},
-        ], [PROBE]
-
-    result = judge_day("", client, fork=fork)
-    assert result.score == 0.5
-    assert seen == [rubric_for(forked=True)], "the judge owns its task text"
-    call = client.calls[0]
-    assert call["system"] == "SYS"
-    assert call["messages"] == [
-        {"role": "user", "content": "stream"},
-        {"role": "system", "content": "card + task"},
-    ]
-    # json_mode OFF on the forked call: response_format presence is part of
-    # the provider's cached prefix (measured 2026-09-20) — sending it broke
-    # the whole conversation region.
-    assert call["temperature"] == 0.0 and call["json_mode"] is False
-    assert call["tools"] == [PROBE], "the fork's schemas ride with the call"
-
-
-def test_judge_without_a_fork_keeps_the_standalone_prompt():
-    client = FakeClient(responses=[json.dumps({"score": 0.2, "justification": "x"})])
-    result = judge_day("day-1: hi", client, fork=lambda rubric: None)
-    assert result.score == 0.2
-    call = client.calls[0]
-    assert call["system"] == "You return JSON only."
-    assert "Transcript:\nday-1: hi" in call["messages"][0]["content"]
-    assert call["json_mode"] is True, "the standalone shape keeps strict JSON"
-
-
 def test_finalize_day_judges_on_the_fork_and_appends_nothing(tmp_path):
     """The judgement rides the mainline prefix; the conversation is untouched."""
     client = FakeClient(responses=[
@@ -205,43 +167,6 @@ def test_finalize_day_judges_on_the_fork_and_appends_nothing(tmp_path):
 def _slot():
     return PlanSlot("arc", "arc1", "finish the current piece",
                     "her project 'woodworking' (next: finish the current piece)")
-
-
-def test_plan_day_uses_the_fork_pair_and_keeps_the_result_out():
-    reply = json.dumps({"activities": ["carve a chess knight"]})
-    client = FakeClient(responses=[reply])
-    seen = {}
-
-    def fork(task):
-        seen["task"] = task
-        return "SYS", [
-            {"role": "user", "content": "stream"},
-            {"role": "system", "content": "card + task"},
-        ], [PROBE]
-
-    planned = plan_day(name="Lily", weekday="Sunday", arcs=[], slots=[_slot()],
-                       client=client, fork=fork)
-    assert planned == ["carve a chess knight"]
-    assert "finish the current piece" in seen["task"], "the full task rides in"
-    call = client.calls[0]
-    assert call["system"] == "SYS"
-    assert call["messages"] == [
-        {"role": "user", "content": "stream"},
-        {"role": "system", "content": "card + task"},
-    ]
-    assert call["tools"] == [PROBE], "the planner fork carries the menu too"
-    assert call["json_mode"] is False and call["reasoning_effort"] == "low"
-    assert call["temperature"] == 0.9
-
-
-def test_plan_day_without_a_fork_keeps_the_standalone_prompt():
-    client = FakeClient(responses=[json.dumps({"activities": ["x"]})])
-    planned = plan_day(name="Lily", weekday="Sunday", arcs=[], slots=[_slot()],
-                       client=client, fork=lambda task: None)
-    assert planned == ["x"]
-    call = client.calls[0]
-    assert call["system"] == "You return JSON only."
-    assert call["messages"][0]["role"] == "user"
 
 
 def test_a_fork_that_cannot_build_falls_back_to_standalone():

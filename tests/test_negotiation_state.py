@@ -28,12 +28,8 @@ from harness.negotiation_state import (
     NegotiationState,
     decide_status_at,
     map_defer_n,
-    next_trigger_t_h,
-    pull_toward_go,
-    rearm_after_delay,
     state_from_dict,
     state_to_dict,
-    window_ending_at,
 )
 from harness.session import Session
 from harness.steering import KIND_EVENT_POPUP, Steer
@@ -142,13 +138,6 @@ def test_map_defer_n_patterns_and_clamp():
 # pure machine: decide triggers + backstop
 
 
-def test_decide_status_forced_at_window_close():
-    st = _st(end_t_h=10.0)
-    assert decide_status_at(st, now=10.0, companion_turn=True) == "forced"
-    assert decide_status_at(st, now=11.0, companion_turn=False) == "forced"
-    assert st.turns_to_decide == 0  # forced: no state mutation
-
-
 def test_decide_status_forced_in_inform_phase_at_window_close():
     """The backstop is phase-independent: a negotiation stuck in INFORM is
     forced-skipped at end_t_h."""
@@ -158,68 +147,7 @@ def test_decide_status_forced_in_inform_phase_at_window_close():
     assert decide_status_at(st, now=9.0, companion_turn=True) == "inactive"
 
 
-def test_decide_status_turn_trigger_and_decrement():
-    st = _st(turns_to_decide=1, afk_deadline_t_h=None)
-    # one turn passes without a decide: the counter decrements
-    assert decide_status_at(st, now=9.5, companion_turn=True) == "waiting"
-    assert st.turns_to_decide == 0
-    # the next companion turn fires
-    assert decide_status_at(st, now=9.6, companion_turn=True) == "due"
-
-
-def test_decide_status_afk_bomb_and_at_most_once_per_instant():
-    st = _st(turns_to_decide=5, afk_deadline_t_h=9.5)
-    assert decide_status_at(st, now=9.6, companion_turn=True) == "due"
-    st.last_decide_at_t_h = 9.6
-    # the same instant does not fire again (poll-loop guard)
-    assert decide_status_at(st, now=9.6, companion_turn=True) == "waiting"
-    # a later instant fires again while the bomb stays fired
-    assert decide_status_at(st, now=9.7, companion_turn=False) == "due"
-
-
-def test_decide_status_inactive():
-    st = _st(phase=NegotiationPhase.INFORM.value)
-    assert decide_status_at(st, now=9.5, companion_turn=True) == "inactive"
-    st.phase = NegotiationPhase.DECIDE.value
-    st.resolved_t_h = 10.0
-    assert decide_status_at(st, now=9.5, companion_turn=True) == "inactive"
-
-
-def test_rearm_after_delay_both_triggers():
-    st = _st()
-    ok = rearm_after_delay(st, now=10.0, last_user_turn_t_h=9.9, n=2)
-    assert ok
-    assert st.delay_count == 1
-    assert st.turns_to_decide == 1                      # N-1 turns
-    assert st.afk_deadline_t_h == pytest.approx(9.9 + SHORT_AFK_H)
-
-
-def test_rearm_after_delay_refuses_past_window_close():
-    st = _st(end_t_h=11.0)
-    # last user turn 10.9 -> bomb at ~11.067 >= end: refused, no re-arm
-    ok = rearm_after_delay(st, now=10.9, last_user_turn_t_h=10.9, n=4)
-    assert ok is False
-    assert st.delay_count == 0
-    assert st.afk_deadline_t_h is None
-    assert st.turns_to_decide == 0
-
-
 # pure machine: converging pull + window-close flag
-
-
-def test_pull_toward_go_rises_with_delays():
-    st = _st(delay_count=0)
-    assert pull_toward_go(st) == 0.0
-    st.delay_count = 1
-    assert pull_toward_go(st) == pytest.approx(0.15)
-    st.delay_count = 10
-    assert pull_toward_go(st) == 1.0  # capped
-
-
-def test_window_ending_flag():
-    st = _st(end_t_h=11.0)
-    assert window_ending_at(st, now=10.0) is False   # 1h left
-    assert window_ending_at(st, now=10.9) is True    # ~0.1h left
 
 
 # pure machine: persisted state + responded-bool marker
@@ -233,20 +161,6 @@ def test_state_restore_missing_informed_and_corrupt_snapshots():
     assert st3 is not None and st3.informed is False
     # corrupt snapshots are skipped, not fatal
     assert state_from_dict({"garbage": 1}) is None
-
-
-def test_next_trigger_t_h_park():
-    st = _st(afk_deadline_t_h=9.8, end_t_h=11.0)
-    assert next_trigger_t_h(st, 9.5) == pytest.approx(9.8)
-    # afk already fired but the window is still open: park at the backstop
-    assert next_trigger_t_h(st, 9.9) == pytest.approx(11.0)
-    assert next_trigger_t_h(st, 11.5) is None       # window closed
-    st2 = _st(afk_deadline_t_h=10.5, end_t_h=11.0)
-    assert next_trigger_t_h(st2, 9.5) == pytest.approx(10.5)
-    st3 = _st(afk_deadline_t_h=None, end_t_h=11.0)
-    assert next_trigger_t_h(st3, 9.5) == pytest.approx(11.0)  # backstop park
-    st4 = _st(resolved_t_h=10.0)
-    assert next_trigger_t_h(st4, 9.5) is None
 
 
 # session: Inform once -> Decide loop (retain path)

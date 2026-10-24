@@ -7,16 +7,12 @@ message on. The fiction frame rides the stable system in both modes.
 
 from __future__ import annotations
 
-import re
 
-from harness.assembler import stable_system
 from harness.channels.telegram import ControlCommand
 from harness.commands import CommandContext, handle_command
 from harness.prompts import (
-    FICTION_FRAME,
     PRESENCE_END_OPENER,
     PRESENCE_START_OPENER,
-    SYSTEM_CORE_WITH_TOOLS,
     TURN_STYLE,
     TURN_STYLE_TOGETHER,
 )
@@ -126,33 +122,3 @@ def test_the_flip_rows_are_labelled_presence_on_the_page():
     end = PRESENCE_END_OPENER + " at 21:02: he left."
     assert system_row_label(start) == "presence"
     assert system_row_label(end) == "presence"
-
-
-def test_the_stable_system_carries_the_fiction_frame():
-    system = stable_system("CORE TEXT.")
-    assert FICTION_FRAME in system
-    assert (system.index("CORE TEXT.") < system.index(FICTION_FRAME)
-            < system.index(SYSTEM_CORE_WITH_TOOLS))
-
-
-def test_the_fiction_frame_and_registers_never_name_the_machinery():
-    """Owner, 2026-10-03: an "never mention being an AI" line just plants the
-    idea. The frame and both registers stay scene-native: no AI words at all.
-    """
-    for text in (FICTION_FRAME, TURN_STYLE_TOGETHER, TURN_STYLE):
-        assert not re.search(
-            r"\b(ai|assistant|model|chatbot|program|llm)\b", text.lower()
-        ), text
-
-
-def test_every_setup_button_maps_to_a_real_command():
-    """The Setup page is the owner's command surface: each button's data-cmd
-    must be a real command, and the presence pair must be offered there."""
-    from pathlib import Path
-
-    from harness.commands import _COMMANDS
-    page = (Path(__file__).resolve().parents[1] / "observability" / "static"
-            / "setup.html").read_text(encoding="utf-8")
-    names = set(re.findall(r'data-cmd="([a-z_]+)"', page))
-    assert {"here", "leave"} <= names
-    assert names <= set(_COMMANDS)

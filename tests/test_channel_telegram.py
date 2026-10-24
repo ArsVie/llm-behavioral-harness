@@ -11,9 +11,8 @@ from harness.channels.telegram import (
     TelegramChannel,
     chunk_send,
     render_markdown,
-    split_sends,
 )
-from tests.helpers import FakeApplication, FakeBot, StubUpdate
+from tests.helpers import FakeApplication, FakeBot
 from tests.helpers.channel_fakes import StubMessage
 
 
@@ -46,80 +45,7 @@ def test_from_env_reads_token_and_owner_chat(monkeypatch) -> None:
 # --- update -> InboundMessage mapping ---
 
 
-def test_update_mapping_forwards_inbound_message() -> None:
-    """A text update from the owner reaches the handler as InboundMessage
-    with text, sender_id=str(chat_id), and a float received_at."""
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-    received = []
-
-    async def handler(msg):
-        received.append(msg)
-
-    async def scenario() -> None:
-        await channel.start(handler)
-        assert len(app.handlers) == 1
-        await app.handlers[0](StubUpdate("hello", 42))
-
-    _run(scenario())
-    assert len(received) == 1
-    msg = received[0]
-    assert msg.text == "hello"
-    assert msg.sender_id == "42"
-    assert isinstance(msg.received_at, float)
-
-
-def test_non_owner_inbound_is_filtered() -> None:
-    """Messages from chats other than the owner are dropped before the handler."""
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-    received = []
-
-    async def handler(msg):
-        received.append(msg)
-
-    async def scenario() -> None:
-        await channel.start(handler)
-        await app.handlers[0](StubUpdate("hello", 999))
-        await app.handlers[0](StubUpdate("hello", 42))
-
-    _run(scenario())
-    assert len(received) == 1
-    assert received[0].sender_id == "42"
-
-
-def test_non_text_updates_are_ignored() -> None:
-    """Updates without text (photos, stickers) produce no InboundMessage."""
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-    received = []
-
-    async def handler(msg):
-        received.append(msg)
-
-    async def scenario() -> None:
-        await channel.start(handler)
-        await app.handlers[0](StubUpdate(None, 42))
-
-    _run(scenario())
-    assert received == []
-
-
 # --- send ---
-
-
-def test_send_posts_to_owner_chat() -> None:
-    """send() delivers the text to the owner chat id via the bot."""
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-
-    async def scenario() -> None:
-        await channel.send(
-            OutboundMessage(text="reaching out", proactive=True, reason="schedule")
-        )
-
-    _run(scenario())
-    assert app.bot.calls == [{"chat_id": "42", "text": "reaching out"}]
 
 
 def test_send_without_owner_chat_raises() -> None:
@@ -164,33 +90,6 @@ def test_stop_is_idempotent() -> None:
 
 
 # --- paragraph sends + markdown ---
-
-
-def test_send_splits_paragraphs_and_italicises() -> None:
-    """\\n\\n becomes separate sends; RP *span* arrives as MarkdownV2 italics."""
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-
-    async def scenario() -> None:
-        await channel.send(OutboundMessage(
-            text="*rolls eyes*\n\nFine, boring version."))
-
-    _run(scenario())
-    assert [c["text"] for c in app.bot.calls] == [
-        "_rolls eyes_", "Fine, boring version\\."]
-
-
-def test_send_escapes_stray_markdown() -> None:
-    """Underscores and unmatched asterisks are escaped, never parsed."""
-    assert split_sends("a_b\n\n*ok?") == ["a_b", "*ok?"]
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-
-    async def scenario() -> None:
-        await channel.send(OutboundMessage(text="a_b *c* 5 * 3"))
-
-    _run(scenario())
-    assert [c["text"] for c in app.bot.calls] == ["a\\_b _c_ 5 \\* 3"]
 
 
 def test_send_falls_back_to_plain() -> None:

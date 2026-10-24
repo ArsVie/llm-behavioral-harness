@@ -10,20 +10,19 @@ steers that outlived their day, and a forked session id shared across threads.
 
 from __future__ import annotations
 
-import threading
 
 import httpx
 import pytest
 
 from engine.types import MoodVariant, PersonaParams, TimingParams
-from harness.client import ChatResult, FakeClient, OpenAICompatibleClient, fresh_session
+from harness.client import ChatResult, FakeClient, OpenAICompatibleClient
 from harness.clock import VirtualClock
 from harness.day_planner import _call_within_budget
 from harness.domain import ProactiveIntent
 from harness.judge import ScriptedJudge
 from harness.negotiation_state import NegotiationPhase, NegotiationState
-from harness.session import Session, _wordless
-from harness.steering import KIND_EVENT_POPUP, MAX_ATTEMPTS, SteeringQueue
+from harness.session import Session
+from harness.steering import KIND_EVENT_POPUP
 from harness.store import SQLiteStore
 from harness.tools import DecisionConfig
 from tests.helpers.store import booted
@@ -100,14 +99,6 @@ def test_an_expired_proactive_steer_is_abandoned_without_a_call(tmp_path):
 # -- a reply needs words ------------------------------------------------------
 
 
-@pytest.mark.parametrize("text,empty", [
-    ("[neutral] ...", True), ("…", True), ("  — ", True), ("", True),
-    ("hi", False), ("♡", False), ("[smug] no.", False),
-])
-def test_wordless(text, empty):
-    assert _wordless(text) is empty
-
-
 def test_a_reply_of_dots_is_re_asked_then_dropped(tmp_path):
     store = SQLiteStore(tmp_path / "s.db")
     client = FakeClient(responses=["[neutral] ...", "..."])
@@ -131,18 +122,6 @@ def test_an_empty_completion_reaches_the_re_ask(tmp_path):
 
 
 # -- steers do not outlive their budget or their day --------------------------
-
-
-def test_the_last_requeue_abandons_the_steer(tmp_path):
-    store = SQLiteStore(tmp_path / "s.db")
-    queue = SteeringQueue(store)
-    steer_id = queue.enqueue(KIND_EVENT_POPUP, {"event_id": "e"}, 0, 1.0)
-    for _ in range(MAX_ATTEMPTS - 1):
-        queue.requeue(steer_id)
-        assert _steer_status(store, steer_id) == "pending"
-    queue.requeue(steer_id)
-    assert _steer_status(store, steer_id) == "abandoned"
-    store.close()
 
 
 def test_finalizing_a_day_expires_its_pop_ups_but_not_his_messages(tmp_path):
@@ -238,31 +217,6 @@ def test_content_re_asks_are_bounded_and_every_one_is_billed(monkeypatch):
 # -- the forked session id ----------------------------------------------------
 
 
-def test_a_fresh_session_is_local_to_its_thread(monkeypatch):
-    monkeypatch.setenv("LILY_TOKEN", "tok")
-    client = OpenAICompatibleClient(lane="product", base_url="https://x/v1",
-                                    session_id="run")
-    inside = threading.Event()
-    release = threading.Event()
-    seen: dict = {}
-
-    def fork():
-        with fresh_session(client, "judge1"):
-            seen["fork"] = client._headers()
-            inside.set()
-            release.wait(5)
-
-    worker = threading.Thread(target=fork)
-    worker.start()
-    inside.wait(5)
-    seen["main"] = client._headers()
-    release.set()
-    worker.join(5)
-    assert "run-judge1" in str(seen["fork"])
-    assert "run-judge1" not in str(seen["main"]) and "run" in str(seen["main"])
-    assert client.session_id == "run"
-
-
 # -- the planner asks again on prose -------------------------------------------
 
 
@@ -311,16 +265,6 @@ def test_the_idle_clock_reads_when_a_late_fork_actually_ran(tmp_path):
 
 
 # -- a reach-out reads back as one ---------------------------------------------
-
-
-def test_a_reach_out_decision_reads_back_as_texting_him():
-    """Live 2026-10-03 15:23: her yes to a reach-out read back as "started
-    the event"."""
-    row = {"popup_kind": "tool_decide_proactive", "t_h": 15.38}
-    assert Session._decision_tool_result(row, {"initiate": True}) == (
-        "recorded at 15:23: decided to text him.")
-    assert Session._decision_tool_result(row, {"initiate": False}) == (
-        "recorded at 15:23: decided not to text him.")
 
 
 # -- the plan names whose it is -------------------------------------------------

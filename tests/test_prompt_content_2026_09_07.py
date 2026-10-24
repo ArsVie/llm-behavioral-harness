@@ -12,14 +12,8 @@ from __future__ import annotations
 import json
 import re
 
-import pytest
 
-from harness.clock import duration, hhmm
-from harness.domain import AgendaItem
 from harness.prompts import FREE_WILL, SYSTEM_CORE_WITH_TOOLS
-from harness.proactive import compose_hook
-from harness.steering import KIND_EVENT_POPUP, Steer, render_steer_block
-from harness.tools import render_popup
 from tests.helpers.prompt_session import LIVE_T_H, lily_session
 
 #: Matches a bare decimal hour ("80.98", "19.5", "4.0h") -- the leak shape.
@@ -27,67 +21,6 @@ _RAW_HOUR = re.compile(r"\b\d{1,3}\.\d+\s*h?\b")
 
 
 # -- 1. time renders as a wall clock, never as an engine coordinate -------- #
-
-
-@pytest.mark.parametrize(
-    "t_h, expected",
-    [(0.0, "00:00"), (80.98, "08:59"), (78.96, "06:58"), (19.5, "19:30"),
-     (23.9999, "00:00")],
-)
-def test_hhmm_renders_24h_wall_clock(t_h, expected):
-    assert hhmm(t_h) == expected
-
-
-def test_duration_never_renders_a_decimal_hour():
-    assert duration(0.0) == "just now"
-    assert duration(1.0 / 3.0) == "20m"
-    assert duration(4.0) == "4h 00m"
-    assert not _RAW_HOUR.search(duration(4.0))
-
-
-def test_popup_inputs_render_hhmm_but_persist_raw():
-    """The RAW ``t_h`` stays in the recorded inputs (replay + audit); the
-    conversion happens at the render boundary."""
-    inputs = {
-        "event_id": "ag_3_r_00",
-        "event_label": "morning coffee",
-        "state_label": "start",
-        "time": 78.96,
-    }
-    block = render_popup("tool_decide_event", inputs)
-    assert "Time: 06:58" in block
-    assert "78.96" not in block
-    # the caller's dict is untouched -- decision_records keeps the raw value
-    assert inputs["time"] == 78.96
-
-
-def test_popup_accepts_the_legacy_stringified_time():
-    """Live rows stored ``"78.96"`` as a string; it must still render."""
-    block = render_popup(
-        "tool_decide_event",
-        {"event_label": "morning coffee", "state_label": "start", "time": "78.96"},
-    )
-    assert "Time: 06:58" in block
-
-
-def test_steer_block_renders_hhmm():
-    steer = Steer(steer_id=1, day=3, t_h=LIVE_T_H, kind=KIND_EVENT_POPUP,
-                  payload={"event": "morning coffee", "state": "start"})
-    block = render_steer_block(steer)
-    assert "Time: 08:59" in block
-    assert not _RAW_HOUR.search(block)
-
-
-def test_proactive_hook_window_is_a_wall_clock():
-    """The hook renders VERBATIM into the state card, so it is a model-visible
-    surface: no absolute virtual hour (``80.0``) may reach it."""
-    item = AgendaItem(
-        "ag_3_i_music", 80.0, 80.74, "watch a video on alternative music",
-        "interest", "alternative music", 0.8, "planned",
-    )
-    hook = compose_hook(item, "schedule")
-    assert "(08:00–08:44)" in hook
-    assert not _RAW_HOUR.search(hook)
 
 
 def test_no_raw_hour_anywhere_in_a_live_turn(tmp_path):

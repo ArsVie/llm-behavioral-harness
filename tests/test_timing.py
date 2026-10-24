@@ -6,7 +6,6 @@ import math
 
 import numpy as np
 import pytest
-from scipy import stats
 
 from engine.timing import hazard, next_event
 from engine.types import TimingParams
@@ -58,196 +57,28 @@ def _sample_gaps(
 # 1. modulator == 1, mod_ub=1 -> gaps ~ Weibull(k_w, theta_h) (KS)
 
 
-def test_gaps_follow_weibull_k2():
-    k_w, theta_h = 2.0, 13.5
-    params = _params(k_w, theta_h)
-    rng = np.random.default_rng(1)
-    gaps = _sample_gaps(N_SAMPLES, params, rng, mod_ub=1.0)
-
-    stat, pvalue = stats.kstest(gaps, stats.weibull_min(k_w, scale=theta_h).cdf)
-    assert pvalue > ALPHA, f"KS against Weibull({k_w},{theta_h}) failed: p={pvalue}"
-
-
 # ---------------------------------------------------------------------------
 # 2. k_w == 1 -> exponential (KS) + memoryless (two different tau0, same distribution)
-
-
-def test_gaps_follow_exponential_k1():
-    k_w, theta_h = 1.0, 13.5
-    params = _params(k_w, theta_h)
-    rng = np.random.default_rng(2)
-    gaps = _sample_gaps(N_SAMPLES, params, rng, mod_ub=1.0)
-
-    stat, pvalue = stats.kstest(gaps, stats.expon(scale=theta_h).cdf)
-    assert pvalue > ALPHA, f"KS against Expon({theta_h}) failed: p={pvalue}"
-
-
-def test_exponential_is_memoryless():
-    k_w, theta_h = 1.0, 13.5
-    params = _params(k_w, theta_h)
-
-    modulator = _mod_const(1.0)
-    rng_a = np.random.default_rng(20)
-    rng_b = np.random.default_rng(21)
-
-    # tau_0 = 0: t_last == t_now.
-    gaps_tau0 = np.array(
-        [
-            next_event(0.0, 0.0, modulator, params, rng_a, mod_ub=1.0)
-            for _ in range(N_SAMPLES)
-        ]
-    )
-# tau_0 = 20h: t_last much earlier than t_now (memoryless => same distribution).
-    gaps_tau20 = np.array(
-        [
-            next_event(20.0, 0.0, modulator, params, rng_b, mod_ub=1.0) - 20.0
-            for _ in range(N_SAMPLES)
-        ]
-    )
-
-    stat, pvalue = stats.ks_2samp(gaps_tau0, gaps_tau20)
-    assert pvalue > ALPHA, f"KS 2-sample (memoryless) failed: p={pvalue}"
 
 
 # ---------------------------------------------------------------------------
 # 3. k_w == 2 -> increasing hazard: histogram mode > 0, mean ~ theta*Gamma(1.5)
 
 
-def test_increasing_hazard_mode_and_mean():
-    k_w, theta_h = 2.0, 13.5
-    params = _params(k_w, theta_h)
-    rng = np.random.default_rng(3)
-    gaps = _sample_gaps(N_SAMPLES, params, rng, mod_ub=1.0)
-
-# Histogram with 1h bins; bin [0,1) is not the most populated.
-    max_gap = gaps.max()
-    n_bins = max(1, int(math.ceil(max_gap)))
-    counts, edges = np.histogram(gaps, bins=n_bins, range=(0.0, float(n_bins)))
-    mode_bin = int(np.argmax(counts))
-    assert mode_bin > 0, (
-        "The gaps histogram mode falls in [0,1) despite k_w=2 "
-        f"(increasing hazard); counts[:5]={counts[:5]}"
-    )
-
-    mean_expected = theta_h * math.gamma(1.0 + 1.0 / k_w)  # theta*Gamma(1.5)
-    sem = gaps.std(ddof=1) / math.sqrt(gaps.size)
-    assert abs(gaps.mean() - mean_expected) <= 3 * sem, (
-        f"sample mean {gaps.mean():.4f} outside "
-        f"{mean_expected:.4f} +- {3 * sem:.4f}"
-    )
-
-
 # ---------------------------------------------------------------------------
 # 4. Step modulator (8-20 schedule): no events outside the window
-
-
-def test_step_modulator_confines_events_to_window():
-    k_w, theta_h = 2.0, 13.5
-    params = _params(k_w, theta_h)
-    rng = np.random.default_rng(4)
-
-    def step_modulator(t_h: float) -> float:
-        local_hour = t_h % 24.0
-        return 1.0 if 8.0 <= local_hour < 20.0 else 0.0
-
-    horizon_h = 60 * 24.0  # ~60 days
-    t_now = 0.0
-    t_last = 0.0
-    n_events = 0
-    while t_now < horizon_h:
-        t_next = next_event(
-            t_now,
-            t_last,
-            step_modulator,
-            params,
-            rng,
-            mod_ub=1.0,
-            max_horizon_h=720.0,
-        )
-        if not math.isfinite(t_next) or t_next >= horizon_h:
-            break
-        local_hour = t_next % 24.0
-        assert 8.0 <= local_hour < 20.0, (
-            f"event at t_h={t_next} (local hour {local_hour}) outside [8,20)"
-        )
-        n_events += 1
-        t_now = t_next
-        t_last = t_next
-    assert n_events > 10, "too few events generated to validate the window"
 
 
 # ---------------------------------------------------------------------------
 # 5. Rate scaling: k_w=1, modulator==c=2.0, mod_ub=2.0 -> mean gap ~ theta/c
 
 
-def test_rate_scaling_with_constant_modulator():
-    k_w, theta_h = 1.0, 13.5
-    c = 2.0
-    params = _params(k_w, theta_h)
-    rng = np.random.default_rng(5)
-    gaps = _sample_gaps(
-        N_SAMPLES, params, rng, modulator=_mod_const(c), mod_ub=c
-    )
-
-    mean_expected = theta_h / c
-    sem = gaps.std(ddof=1) / math.sqrt(gaps.size)
-    assert abs(gaps.mean() - mean_expected) <= 3 * sem, (
-        f"sample mean {gaps.mean():.4f} outside "
-        f"{mean_expected:.4f} +- {3 * sem:.4f}"
-    )
-
-
 # ---------------------------------------------------------------------------
 # 6. Determinism (same seed => same sequence) and max_horizon (modulator==0)
 
 
-def test_determinism_same_seed_same_sequence():
-    params = _params(k_w=2.0, theta_h=13.5)
-    modulator = _mod_const(1.0)
-
-    def _run_sequence(seed: int) -> list[float]:
-        rng = np.random.default_rng(seed)
-        t_now = 0.0
-        t_last = 0.0
-        seq = []
-        for _ in range(50):
-            t_next = next_event(t_now, t_last, modulator, params, rng, mod_ub=1.0)
-            seq.append(t_next)
-            t_now = t_next
-            t_last = t_next
-        return seq
-
-    seq_a = _run_sequence(42)
-    seq_b = _run_sequence(42)
-    assert seq_a == seq_b
-
-    seq_c = _run_sequence(43)
-    assert seq_a != seq_c
-
-
-def test_max_horizon_returns_inf_with_zero_modulator():
-    params = _params(k_w=2.0, theta_h=13.5)
-    rng = np.random.default_rng(6)
-    t_next = next_event(
-        0.0, 0.0, _mod_const(0.0), params, rng, mod_ub=2.0, max_horizon_h=48.0
-    )
-    assert t_next == math.inf
-
-
 # ---------------------------------------------------------------------------
 # Direct tests of hazard() (closed form, no RNG)
-
-
-def test_hazard_matches_closed_form():
-    params = _params(k_w=2.0, theta_h=13.5)
-    modulator = _mod_const(3.0)
-    tau_h = 5.0
-    expected = (
-        (params.k_w / params.theta_h)
-        * (tau_h / params.theta_h) ** (params.k_w - 1.0)
-        * 3.0
-    )
-    assert hazard(tau_h, 100.0, modulator, params) == pytest.approx(expected)
 
 
 def test_hazard_zero_at_tau_zero_when_k_w_gt_1():

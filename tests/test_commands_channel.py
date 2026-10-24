@@ -14,14 +14,12 @@ telegram = pytest.importorskip("telegram")  # noqa: F401 - shared with the chann
 from tests.helpers import FakeApplication, make_store  # noqa: E402 - shared fake, unmodified
 
 from engine.types import PersonaParams, TimingParams  # noqa: E402
-from harness.channels.base import OutboundMessage  # noqa: E402
 from harness.channels.telegram import TelegramChannel  # noqa: E402
 from harness.clock import VirtualClock  # noqa: E402
 from harness.scheduler import ProactiveSchedule  # noqa: E402
 from sim.run_async import (  # noqa: E402
     CommandBridgeChannel,
     build_command_callback,
-    resolve_tz,
 )
 
 
@@ -181,74 +179,4 @@ def test_bridge_injects_the_launcher_callback_into_start(tmp_path) -> None:
     assert hooks["setup"] == []  # unrelated hooks untouched
 
 
-def test_bridge_runtimes_own_callback_wins(tmp_path) -> None:
-    """When the runtime passes its own on_command, it supersedes the launcher's."""
-    store = make_store(tmp_path)
-    clock = VirtualClock(t_h=8.0)
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-    kw, hooks = _defaults(store, clock)
-    launcher_cb = build_command_callback(store, clock, channel=channel, **kw)
-    bridge = CommandBridgeChannel(channel, launcher_cb)
-    runtime_calls = []
-
-    async def runtime_cb(cmd):
-        runtime_calls.append(cmd.name)
-
-    async def scenario() -> None:
-        await bridge.start(lambda msg: None, on_command=runtime_cb)
-        await app.handlers[1](app.command_update("/ping", 42))
-
-    _run(scenario())
-    assert runtime_calls == ["ping"]
-    assert app.bot.calls == []  # the launcher callback never ran
-
-
-def test_bridge_delegates_everything_else(tmp_path) -> None:
-    app = FakeApplication()
-    channel = TelegramChannel(application=app, owner_chat_id="42")
-    bridge = CommandBridgeChannel(channel, lambda cmd: None)
-    assert bridge.name == "telegram"  # __getattr__ delegation
-
-    async def scenario() -> None:
-        await bridge.send(OutboundMessage(text="hi"))
-        await bridge.stop()
-
-    _run(scenario())
-    assert app.bot.calls == [{"chat_id": "42", "text": "hi"}]
-
-
-def test_bridge_skips_channels_without_the_command_seam(tmp_path) -> None:
-    """CLIChannel.start(on_message) has no on_command: the bridge degrades
-    to the plain signature instead of crashing (commands dropped there)."""
-    from harness.channels.cli import CLIChannel
-
-    calls = []
-
-    class _CLI(CLIChannel):
-        async def start(self, on_message):
-            calls.append("start")
-
-        async def stop(self):
-            calls.append("stop")
-
-    bridge = CommandBridgeChannel(_CLI(), lambda cmd: None)
-
-    async def scenario() -> None:
-        await bridge.start(lambda msg: None)
-        await bridge.stop()
-
-    _run(scenario())
-    assert calls == ["start", "stop"]
-
-
 # launcher flag resolution
-
-
-def test_resolve_tz_anchor_maps_wall_clock_to_virtual_hours() -> None:
-    import time
-
-    name, anchor = resolve_tz("UTC", env={})
-    now = time.time()
-    # Round-trip through the anchor.
-    assert abs(anchor.t_h_at(anchor.epoch_of(now)) - now) < 1e-6

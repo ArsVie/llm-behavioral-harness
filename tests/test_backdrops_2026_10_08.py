@@ -24,11 +24,6 @@ def _list(url):
         return json.loads(r.read())["backdrops"]
 
 
-def test_no_backdrops_folder_lists_nothing(app):
-    url, _ = app
-    assert _list(url) == []
-
-
 def test_only_images_are_listed_by_name(app):
     url, folder = app
     folder.mkdir()

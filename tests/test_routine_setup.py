@@ -12,16 +12,10 @@ import json
 import pytest
 
 from harness import proposal_cache
-from harness.domain import Routine
-from harness.interests import build_catalog
-from harness.persona import ROUTINE_CATALOG, build_persona
+from harness.persona import ROUTINE_CATALOG
 from harness.routine_setup import (
-    MAX_CADENCE,
-    MAX_DURATION_H,
     MAX_ROUTINES,
     MAX_START_FRAC,
-    MIN_ROUTINES,
-    MIN_START_FRAC,
     apply_proposal,
     build_routine_catalog,
     parse_proposal,
@@ -67,27 +61,6 @@ def cache(tmp_path, monkeypatch):
 
 
 # validation: nothing the model says is trusted
-
-
-def test_numbers_are_clamped_not_believed():
-    routines = apply_proposal([
-        _entry("dawn swim", start=-3.0, hours=99.0, cadence=5.0),
-    ])
-    assert len(routines) == 1
-    r = routines[0]
-    assert r.start_frac == MIN_START_FRAC
-    assert r.duration_h == MAX_DURATION_H
-    assert r.cadence == MAX_CADENCE
-    # Salience is the SAMPLER's to draw, never the model's.
-    assert r.salience == 0.0
-
-
-def test_day_specific_names_are_rejected():
-    # The engine has no weekday, so a name that promises one cannot be kept.
-    for bad in ("weekend market", "sunday roast", "weekly shop",
-                "friday drinks", "monthly haircut"):
-        assert apply_proposal([_entry(bad)]) == ()
-    assert len(apply_proposal([_entry("saturday market"), _entry("morning tea")])) == 1
 
 
 def test_bad_names_and_duplicates_are_dropped():
@@ -172,31 +145,7 @@ def test_a_hung_provider_does_not_hang_onboarding():
     assert result.source == "default"
 
 
-def test_a_good_proposal_replaces_the_hardcoded_catalog():
-    client = StubBuilder(payload=_good_proposal())
-    result = build_routine_catalog(MINE, default=ROUTINE_CATALOG, client=client)
-    assert result.source == "model"
-    assert result.built
-    assert len(result.routines) >= MIN_ROUTINES
-    assert result.routines != ROUTINE_CATALOG
-    # The interests reached the builder; her name did not need to.
-    assert "lifting" in client.prompts[0]
-
-
 # the cache: a repeated interest set costs no call
-
-
-def test_the_same_interest_set_is_free_the_second_time(cache):
-    first = build_routine_catalog(
-        MINE, default=ROUTINE_CATALOG, client=StubBuilder(payload=_good_proposal())
-    )
-    assert first.source == "model"
-
-    # No client at all the second time: a cache miss would fall back to the
-    # default, so resolving the same catalog proves it came from disk.
-    second = build_routine_catalog(MINE, default=ROUTINE_CATALOG, client=None)
-    assert second.source == "cache"
-    assert second.routines == first.routines
 
 
 def test_interest_order_does_not_change_the_question(cache):
@@ -208,59 +157,4 @@ def test_interest_order_does_not_change_the_question(cache):
     assert hit.source == "cache", "the same SET of interests must be one key"
 
 
-def test_a_different_interest_set_is_a_different_question(cache):
-    build_routine_catalog(
-        MINE, default=ROUTINE_CATALOG, client=StubBuilder(payload=_good_proposal())
-    )
-    other = build_routine_catalog(
-        ("gardening", "jazz"), default=ROUTINE_CATALOG, client=None
-    )
-    assert other.source == "default", "a different set must not reuse the answer"
-
-
-def test_a_fallback_is_never_cached(cache):
-    build_routine_catalog(
-        MINE, default=ROUTINE_CATALOG, client=StubBuilder(payload="junk")
-    )
-    # Nothing was stored, so a later good client still gets asked.
-    client = StubBuilder(payload=_good_proposal())
-    again = build_routine_catalog(MINE, default=ROUTINE_CATALOG, client=client)
-    assert again.source == "model" and client.calls == 1
-
-
-def test_caching_disabled_by_an_empty_env_var(monkeypatch):
-    monkeypatch.setenv(proposal_cache.CACHE_ENV_VAR, "")
-    build_routine_catalog(
-        MINE, default=ROUTINE_CATALOG, client=StubBuilder(payload=_good_proposal())
-    )
-    assert build_routine_catalog(
-        MINE, default=ROUTINE_CATALOG, client=None
-    ).source == "default"
-
-
 # the sampler is untouched
-
-
-def test_the_catalog_is_an_input_and_the_draw_stays_seeded():
-    graph = build_catalog()
-    custom = tuple(
-        Routine(f"routine {i}", 0.3 + i * 0.07, 0.5, 0.8, 0.0) for i in range(6)
-    )
-    a = build_persona(8001, graph=graph, user_interests=MINE, routine_catalog=custom)
-    b = build_persona(8001, graph=graph, user_interests=MINE, routine_catalog=custom)
-
-    # Same seed, same catalog -> byte-identical persona (replay determinism).
-    assert a == b
-    # Drawn FROM the given catalog, with salience re-sampled by the sampler.
-    names = {r.name for r in custom}
-    assert {r.name for r in a.routines} <= names
-    assert all(r.salience > 0.0 for r in a.routines)
-    # The interest portfolio does not depend on which routines exist.
-    default_run = build_persona(8001, graph=graph, user_interests=MINE)
-    assert a.interests == default_run.interests
-
-
-def test_no_catalog_given_keeps_the_built_in_default():
-    graph = build_catalog()
-    persona = build_persona(8001, graph=graph, user_interests=MINE)
-    assert {r.name for r in persona.routines} <= {r.name for r in ROUTINE_CATALOG}

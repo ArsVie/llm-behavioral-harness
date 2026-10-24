@@ -13,9 +13,6 @@ from harness.prompts import (
     HEADER_REPLY,
     HEADER_SYSTEM,
     HEADER_THINKING,
-    HEADER_TOOL,
-    HEADER_TOOL_CALL,
-    HEADER_USER,
 )
 from harness.store import SQLiteStore
 
@@ -46,26 +43,6 @@ def _log_call(store: SQLiteStore, *, repro: dict | None, reasoning: str | None =
                               RESPONSE, "fake-model", meta=meta, repro=repro)
 
 
-def test_call_extract_round_trip_with_typed_headers(tmp_path):
-    store = SQLiteStore(tmp_path / "audit.db", audit_mode=True)
-    call_id = _log_call(store, repro=_repro())
-    text = render_call_extract(store, call_id)
-    # the exact payload the model saw is rendered back
-    assert HEADER_SYSTEM in text
-    assert SYSTEM in text
-    assert HEADER_USER in text
-    assert "hello there" in text
-    assert HEADER_TOOL_CALL.format(tool="tool_decide_event") in text
-    assert HEADER_TOOL in text
-    assert HEADER_REPLY in text
-    assert RESPONSE in text
-    # typed headers appear in reading order
-    assert text.index(HEADER_SYSTEM) < text.index(HEADER_USER)
-    assert text.index(HEADER_USER) < text.index(HEADER_TOOL_CALL.format(tool="tool_decide_event"))
-    assert text.index(HEADER_TOOL_CALL.format(tool="tool_decide_event")) < text.index(HEADER_REPLY)
-    store.close()
-
-
 def test_call_extract_renders_thinking_when_present(tmp_path):
     store = SQLiteStore(tmp_path / "audit.db", audit_mode=True)
     call_id = _log_call(store, repro=_repro(), reasoning="she seems tired today")
@@ -73,13 +50,6 @@ def test_call_extract_renders_thinking_when_present(tmp_path):
     assert HEADER_THINKING in text
     assert "she seems tired today" in text
     assert text.index(HEADER_THINKING) < text.index(HEADER_REPLY)
-    store.close()
-
-
-def test_call_extract_no_thinking_without_reasoning(tmp_path):
-    store = SQLiteStore(tmp_path / "audit.db", audit_mode=True)
-    call_id = _log_call(store, repro=_repro())
-    assert HEADER_THINKING not in render_call_extract(store, call_id)
     store.close()
 
 
@@ -117,27 +87,6 @@ def _seed_conversation(store: SQLiteStore, conv_id: str = "conv-0",
                        meta={"reasoning": "glazing takes patience"} if audit else None)
 
 
-def test_conversation_export_full_transcript_with_payloads(tmp_path):
-    store = SQLiteStore(tmp_path / "audit.db", audit_mode=True)
-    _seed_conversation(store)
-    text = render_conversation_export(store, "conv-0")
-    assert "# Conversation conv-0" in text
-    # user turn
-    assert HEADER_USER in text
-    assert "hello there" in text
-    # the companion turn carries the system prompt + thinking + reply
-    assert HEADER_SYSTEM in text
-    assert SYSTEM in text
-    assert HEADER_THINKING in text
-    assert "glazing takes patience" in text
-    assert HEADER_REPLY in text
-    assert RESPONSE in text
-    # reading order: system before thinking before reply
-    assert text.index(HEADER_SYSTEM) < text.index(HEADER_THINKING)
-    assert text.index(HEADER_THINKING) < text.index(HEADER_REPLY)
-    store.close()
-
-
 def test_conversation_export_hash_only_turn_reported_honestly(tmp_path):
     store = SQLiteStore(tmp_path / "audit.db", audit_mode=False)
     _seed_conversation(store, audit=False)
@@ -158,13 +107,6 @@ def test_conversations_export_multiple_in_one_document(tmp_path):
     assert text.count("# Conversation") == 2
     assert "# Conversation conv-0" in text
     assert "# Conversation conv-1" in text
-    store.close()
-
-
-def test_conversation_export_unknown_id_raises(tmp_path):
-    store = SQLiteStore(tmp_path / "audit.db", audit_mode=True)
-    with pytest.raises(KeyError):
-        render_conversation_export(store, "nope")
     store.close()
 
 

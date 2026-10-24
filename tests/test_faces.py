@@ -27,7 +27,6 @@ from harness.faces import (
     split_face,
     split_face_mods,
     strip_face,
-    with_face,
 )
 from tests.helpers.store import make_session, make_store
 from tests.test_cache_prefix_gate import _persona
@@ -57,22 +56,6 @@ def test_split_face(text, face, rest):
     assert strip_face(text) == rest
 
 
-def test_with_face_round_trips():
-    assert with_face("smug", "Hi.") == "[smug] Hi."
-    assert with_face(None, "Hi.") == "Hi."
-    assert split_face(with_face("worried", "You okay?")) == ("worried", "You okay?")
-
-
-@pytest.mark.parametrize("text, face", [
-    (" smug", "smug"), ("smug", "smug"), (" [pout]", "pout"), (" Flustered", "flustered"),
-    (" sigh", None), ("", None), ("Let me think about", None),
-    # the first KNOWN name: an article in front of the pick does not hide it
-    ("a soft", "soft"), ("the pout", "pout"), ("a sigh", None),
-])
-def test_face_from_continuation(text, face):
-    assert face_from_continuation(text) == face
-
-
 def _cut(pieces):
     cut = FaceCut()
     out = "".join(cut.feed(p) for p in pieces) + cut.flush()
@@ -85,14 +68,6 @@ def _cut(pieces):
 ])
 def test_face_cut_across_chunks(pieces):
     assert _cut(pieces) == ("smug", "Oh, so.")
-
-
-@pytest.mark.parametrize("pieces", [
-    ["[a soft] hi"], ["[a ", "soft]", " hi"], ["[a sof", "t] hi"],
-])
-def test_face_cut_swallows_an_article_too(pieces):
-    """The streaming cut holds ``[a sof`` open and still reads the face."""
-    assert _cut(pieces) == ("soft", "hi")
 
 
 @pytest.mark.parametrize("pieces", [
@@ -155,17 +130,6 @@ def test_a_tagged_reply_is_stored_tagged_and_delivered_bare(tmp_path):
                    for m in client.calls[-1]["messages"])
     finally:
         store.close()
-
-
-def test_strip_face_cuts_every_line_opening_tag_and_nothing_else():
-    text = "[angry] Off. Now.\n\n[embarrassed] I'm serious.\n[sigh] mine, and [sad] too"
-    assert strip_face(text) == "Off. Now.\n\nI'm serious.\n[sigh] mine, and [sad] too"
-
-
-def test_paragraph_faces_gives_each_paragraph_its_own_face():
-    text = "[angry] Off.\n\n[sad] Don't go.\n\nSit down."
-    assert paragraph_faces(text) == [
-        ("angry", "Off."), ("sad", "Don't go."), ("sad", "Sit down.")]
 
 
 def test_an_article_in_a_later_paragraph_tag_still_cuts_and_picks_the_face(

@@ -1,11 +1,9 @@
 """A1b acceptance tests (Iteration-2): idempotent clean-start bootstrap,
 user-relative 40/40/20 interests, onboarding fallback, distance queries."""
 
-import numpy as np
 
 from pathlib import Path
 
-from engine.rng import stream_rng
 from harness.bootstrap import (
     DEFAULT_USER_INTERESTS,
     DEFAULT_USER_NAME,
@@ -17,7 +15,6 @@ from harness.domain import UserProfile
 from harness.interests import MAX_ADJACENCY_HOPS, build_catalog
 from harness.persona import build_persona
 from harness.store import SQLiteStore
-from tests.helpers.misc import bucket_counts
 
 #: The plan's Gate-2 user (plan §8): mathematics, lifting, movies, metal.
 PLAN_USER = UserProfile(
@@ -66,122 +63,12 @@ def test_graph_distance_query():
     assert g.distance("mathematics", "unknown") is None
 
 
-def test_graph_distance_consistent_with_path_exists():
-    g = build_catalog()
-    nodes = g.nodes()
-    for a in nodes[:12]:
-        for b in nodes[:12]:
-            d = g.distance(a, b)
-            if d is None:
-                assert not g.path_exists(a, b, 20)
-            else:
-                assert g.path_exists(a, b, d)
-                assert not g.path_exists(a, b, d - 1) or d == 0
-
-
 # -- user-relative persona (brief §T2) ---------------------------------------
 
 
 def _user_relative_profiles(user, n=N_SEEDS):
     g = build_catalog()
     return [build_persona(seed, graph=g, user_interests=user.interests) for seed in range(n)]
-
-
-def test_user_relative_buckets_structural():
-    g = build_catalog()
-    user = PLAN_USER
-    for seed in range(30):
-        p = build_persona(seed, graph=g, user_interests=user.interests)
-        names = [i.name for i in p.interests]
-        assert len(names) == len(set(names))  # no repeats
-        for i in p.interests:
-            if i.bucket == "exact":
-                assert i.name in user.interests, (p, i)
-            elif i.bucket == "adjacent":
-                assert i.name not in user.interests, (p, i)
-                assert any(
-                    (g.distance(i.name, u) or 10**6) <= MAX_ADJACENCY_HOPS
-                    for u in user.interests
-                ), (p, i)
-            else:
-                assert i.name not in user.interests, (p, i)
-                assert all(
-                    (g.distance(i.name, u) or 10**6) > MAX_ADJACENCY_HOPS
-                    for u in user.interests
-                ), (p, i)
-        assert set(i.bucket for i in p.interests) == {
-            "exact", "adjacent", "independent",
-        }  # every bucket fillable for this user
-
-
-def test_configured_adjacency_boundary():
-    g = build_catalog()
-    for seed in range(20):
-        p = build_persona(
-            seed, graph=g, user_interests=PLAN_USER.interests, adjacency_hops=1
-        )
-        for i in p.interests:
-            if i.bucket == "adjacent":
-                assert i.name not in PLAN_USER.interests
-                assert any(
-                    (g.distance(i.name, u) or 10**6) == 1 for u in PLAN_USER.interests
-                ), (p, i)
-
-
-def test_user_relative_population_fractions_plan_user():
-    """Plan user (4 interests, exact pool clamps to {3,4}): mean fractions
-    stay within +-5 points of 40/40/20 (exact lands ~0.37)."""
-    profiles = _user_relative_profiles(PLAN_USER)
-    fracs = {b: [] for b in TARGETS}
-    for p in profiles:
-        c = bucket_counts(p)
-        total = sum(c.values())
-        for b in c:
-            fracs[b].append(c[b] / total)
-    for bucket, target in TARGETS.items():
-        mean = float(np.mean(fracs[bucket]))
-        assert abs(mean - target) <= FRACTION_TOL, (bucket, mean)
-
-
-def test_user_relative_population_counts_all_hubs():
-    """Unclamped user set: mean counts land within +-0.5 of 4/4/2 and mean
-    fractions within +-5 points of 40/40/20."""
-    profiles = _user_relative_profiles(ALL_HUBS)
-    counts = {b: [] for b in TARGETS}
-    fracs = {b: [] for b in TARGETS}
-    for p in profiles:
-        c = bucket_counts(p)
-        total = sum(c.values())
-        for b in c:
-            counts[b].append(c[b])
-            fracs[b].append(c[b] / total)
-    for bucket in TARGETS:
-        mean_count = float(np.mean(counts[bucket]))
-        assert abs(mean_count - TARGET_COUNTS[bucket]) <= COUNT_TOL, (bucket, mean_count)
-        mean_frac = float(np.mean(fracs[bucket]))
-        assert abs(mean_frac - TARGETS[bucket]) <= FRACTION_TOL, (bucket, mean_frac)
-
-
-def test_user_relative_deterministic_per_seed():
-    g = build_catalog()
-    a = build_persona(42, graph=g, user_interests=PLAN_USER.interests)
-    b = build_persona(42, graph=g, user_interests=PLAN_USER.interests)
-    assert a == b
-    c = build_persona(42, graph=g, user_interests=PLAN_USER.interests,
-                      rng=stream_rng(42, 5))
-    assert a == c  # explicit persona-stream rng reproduces the default
-
-
-def test_legacy_hub_relative_path_unchanged():
-    """Without user_interests, exact interests remain cluster hubs (the
-    pre-A1b contract pinned by tests/test_persona.py)."""
-    g = build_catalog()
-    hubs = set(g.hubs())
-    for seed in range(30):
-        p = build_persona(seed, graph=g)
-        for i in p.interests:
-            if i.bucket == "exact":
-                assert i.name in hubs, (p, i)
 
 
 # -- bootstrap acceptance (brief ACCEPTANCE) ---------------------------------

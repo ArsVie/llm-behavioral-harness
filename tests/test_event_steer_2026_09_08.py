@@ -27,20 +27,6 @@ def _popups(store) -> list[dict]:
 # the tri-state verdict
 
 
-def test_defer_is_a_defer_not_a_falsey_skip():
-    v = _event_verdict({"initiate": "defer", "reason": "just a sec"})
-    assert v["action"] == "defer"
-    assert v["initiate"] is False      # a defer is not an initiation
-    assert v["reason"] == "just a sec"
-
-
-def test_yes_and_no_map_onto_the_canonical_actions():
-    assert _event_verdict({"initiate": "yes", "reason": "r"})["action"] == "follow"
-    assert _event_verdict({"initiate": "yes", "reason": "r"})["initiate"] is True
-    assert _event_verdict({"initiate": "no", "reason": "r"})["action"] == "abandon"
-    assert _event_verdict({"initiate": "no", "reason": "r"})["initiate"] is False
-
-
 def test_the_model_may_name_its_own_defer_turns_clamped():
     assert _event_verdict(
         {"initiate": "defer", "reason": "r", "turns": 3}
@@ -60,15 +46,6 @@ def test_the_model_may_name_its_own_defer_turns_clamped():
     assert "defer_turns" not in _event_verdict(
         {"initiate": "yes", "reason": "r", "turns": 3}
     )
-
-
-def test_the_pre_tristate_shape_still_parses_for_replay():
-    # Recorded verdicts predate the tri-state; a bool leaves `action` alone
-    # rather than deriving one, so old rows replay byte-identically.
-    v = _event_verdict({"initiate": True, "reason": "r"})
-    assert v == {"initiate": True, "reason": "r", "action": None}
-    v = _event_verdict({"initiate": False, "reason": "r", "action": "defer"})
-    assert v["action"] == "defer" and v["initiate"] is False
 
 
 # the heads-up

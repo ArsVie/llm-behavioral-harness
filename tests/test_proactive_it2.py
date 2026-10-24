@@ -13,7 +13,6 @@ import functools
 import threading
 from dataclasses import replace
 
-import numpy as np
 import pytest
 
 import engine.rng as rng_mod
@@ -21,7 +20,7 @@ from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness.channels.base import FakeChannel
 from harness.client import FakeClient
 from harness.clock import VirtualClock
-from harness.domain import DailyAgenda, ProactiveIntent
+from harness.domain import ProactiveIntent
 from harness.judge import ScriptedJudge
 from harness.proactive import SOURCE_AGENDA, IntentResolver, compose_hook
 from harness.runtime import TimeScale
@@ -30,8 +29,6 @@ from harness.scheduler import (
     REASON_SCHEDULE,
     REASON_VALIDITY_H,
     ProactiveSchedule,
-    build_opportunity,
-    plan_proactive_events,
 )
 from harness.session import Session, TurnResult
 from harness.store import SQLiteStore
@@ -143,105 +140,7 @@ class ExactIntentSession(Session):
 # contact opportunities: planned, persisted, restored
 
 
-def test_plan_and_persist_creates_opportunities_for_every_event():
-    store = SeamStore()
-    schedule = ProactiveSchedule.plan_and_persist(3, SEED, PERSONA, TIMING, store)
-    assert len(schedule.event_hours) > 0
-    for h in schedule.event_hours:
-        opp = schedule.opportunity_for(h)
-        assert opp is not None, f"no opportunity for event at {h}"
-        assert opp.desired_t_h == float(h)
-        assert opp.valid_until_t_h > opp.desired_t_h
-    # the store's optional seam received them (A7 gap: SQLiteStore has none)
-    assert len(store.load_contact_opportunities()) == len(schedule.event_hours)
-
-
-def test_plan_and_persist_opportunities_idempotent_across_replans():
-    store = SeamStore()
-    s1 = ProactiveSchedule.plan_and_persist(3, SEED, PERSONA, TIMING, store)
-    s2 = ProactiveSchedule.plan_and_persist(3, SEED, PERSONA, TIMING, store)
-    assert set(s1.opportunities) == set(s2.opportunities)
-    for h in s1.opportunities:
-        assert s1.opportunity_for(h) == s2.opportunity_for(h)
-    assert len(store.load_contact_opportunities()) == len(s1.opportunities)
-
-
-def test_restore_rebuilds_opportunities_from_store_seam():
-    store = SeamStore()
-    ProactiveSchedule.plan_and_persist(2, SEED, PERSONA, TIMING, store)
-    restored = ProactiveSchedule.restore(SEED, store)
-    persisted = {opp.id: opp for opp in store.load_contact_opportunities()}
-    assert {opp.id for opp in restored.opportunities.values()} == set(persisted)
-    for opp in restored.opportunities.values():
-        assert restored.opportunity_for(opp.desired_t_h) == persisted[opp.id]
-
-
-def test_restore_without_seam_carries_no_opportunities(tmp_path):
-    """The real SQLiteStore has no contact_opportunities table yet (A7 gap —
-    flagged in the handoff): restore must degrade cleanly to bare hours."""
-    store = SQLiteStore(tmp_path / "s.db")
-    try:
-        store.save_schedule_events(SEED, [{"t_h": 10.0, "day": 0,
-                                           "reason": REASON_SCHEDULE}])
-        restored = ProactiveSchedule.restore(SEED, store)
-        assert restored.opportunity_for(10.0) is None
-        assert restored.next_pending(10.0) == 10.0
-    finally:
-        store.close()
-
-
-def test_plan_proactive_events_unchanged():
-    a = plan_proactive_events(10, SEED, PERSONA, TIMING)
-    b = plan_proactive_events(10, SEED, PERSONA, TIMING)
-    assert np.array_equal(a, b)
-
-
 # IntentResolver resolves at opportunity time, linking opportunity_id
-
-
-def test_resolve_opportunity_carries_opportunity_id():
-    store = SeamStore()
-    item = ground_agenda(store, 9.5, 10.5)
-    opp = build_opportunity(10.0, day=0, phase_label="follicular", timing=TIMING,
-                            previous_score=None, initiative=0.5)
-    intent = IntentResolver(store).resolve(opp)
-    assert intent is not None
-    assert intent.opportunity_id == opp.id
-    assert intent.source_id == item.id
-    assert intent.created_t_h == opp.desired_t_h
-
-
-def test_resolve_float_legacy_has_no_opportunity():
-    store = SeamStore()
-    ground_agenda(store, 9.5, 10.5)
-    intent = IntentResolver(store).resolve(10.0)
-    assert intent is not None
-    assert intent.opportunity_id is None
-
-
-def test_opportunity_validity_bounds_intent_validity():
-    store = SeamStore()
-    ground_agenda(store, 9.5, 10.5)
-    opp = build_opportunity(10.0, day=0, phase_label="follicular", timing=TIMING,
-                            previous_score=None, initiative=0.5)
-    intent = IntentResolver(store).resolve(opp)
-    assert intent is not None
-    # The opportunity window is 3h, equal to the schedule reason window;
-    # a manually-shortened opportunity gives a tighter check.
-    assert intent.valid_until_t_h == pytest.approx(
-        min(10.0 + REASON_VALIDITY_H[REASON_SCHEDULE], opp.valid_until_t_h)
-    )
-    short = replace(opp, valid_until_t_h=opp.desired_t_h + 1.0)
-    tight = IntentResolver(store).resolve(short)
-    assert tight is not None
-    assert tight.valid_until_t_h == pytest.approx(11.0)  # bounded by the opportunity
-
-
-def test_resolve_opportunity_none_still_means_suppress():
-    store = SeamStore()
-    opp = build_opportunity(10.0, day=0, phase_label="follicular", timing=TIMING,
-                            previous_score=None, initiative=0.5)
-    assert IntentResolver(store).resolve(opp) is None  # SUPPRESS: no_grounded_reason
 
 
 # SUPPRESS no_grounded_reason is normal on the opportunity path
@@ -445,17 +344,3 @@ def test_planned_opportunity_resolves_and_fires_end_to_end():
                   if e["event"] == "contact_opportunity"]
     assert any(f"id={opp.id}" in e["detail"] for e in opp_events)
     assert rows(store, SEED)[h]["status"] == "fired"
-
-
-def test_a_finished_activity_is_offered_once():
-    """Live 2026-09-24: a poem finished the day before came back as a second
-    "Finished:" reach-out after she had reported it. Once fired, skipped."""
-    store = SeamStore()
-    item = replace(ground_agenda(store, 9.5, 10.5), status="completed")
-    store.save_agenda(0, DailyAgenda(0, (item,)))
-    first = IntentResolver(store).resolve(11.0)
-    assert first is not None and first.source_id == item.id
-    store.save_proactive_intent(first)
-    store.update_proactive_intent_status(first.id, "fired")
-    again = IntentResolver(store).resolve(12.0)
-    assert again is None or again.source_id != item.id

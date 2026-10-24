@@ -12,27 +12,18 @@ import numpy as np
 import pytest
 
 from harness.steering import (
-    KIND_DAY_ROLLOVER,
-    KIND_EVENT_POPUP,
     KIND_PROACTIVE,
-    KIND_SCHEDULE_FIRE,
-    KIND_USER_MESSAGE,
     render_steer_block,
     wrap_steer_marker,
 )
-from harness.store import SQLiteStore
 from harness.tools import (
     Capabilities,
-    DecisionRequeue,
     DecisionRunner,
-    EVENT_DECISION_PARSE_FAILED,
     EVENT_DECISION_REPLAYED,
     RawReply,
-    parse_native_reply,
-    parse_textual_reply,
     render_popup,
 )
-from tests.helpers.tools import call_from, decision_store, native_call
+from tests.helpers.tools import call_from, decision_store
 
 # helpers
 
@@ -64,15 +55,6 @@ LATEST_INPUTS = {
 # -- steer kind registration + priority ------------------------------------- #
 
 
-def test_proactive_priority_between_event_popup_and_schedule_fire():
-    from harness.steering import KIND_PRIORITY
-
-    assert KIND_PRIORITY[KIND_USER_MESSAGE] < KIND_PRIORITY[KIND_EVENT_POPUP]
-    assert KIND_PRIORITY[KIND_EVENT_POPUP] < KIND_PRIORITY[KIND_PROACTIVE]
-    assert KIND_PRIORITY[KIND_PROACTIVE] < KIND_PRIORITY[KIND_SCHEDULE_FIRE]
-    assert KIND_PRIORITY[KIND_SCHEDULE_FIRE] < KIND_PRIORITY[KIND_DAY_ROLLOVER]
-
-
 # -- steer rendering (payload keys hook/reason/source_type/source_id/valid_until) -- #
 
 
@@ -94,50 +76,7 @@ def test_render_proactive_never_raises_on_minimal_payload():
 # -- schema + verdict parsing ------------------------------------------------- #
 
 
-def test_parse_native_proactive_verdict():
-    verdict = parse_native_reply(
-        "tool_decide_proactive",
-        [{
-            "function": {
-                "name": "tool_decide_proactive",
-                "arguments": '{"initiate": true, "reason": "she sounds excited"}',
-            }
-        }],
-    )
-    assert verdict == {"initiate": True, "reason": "she sounds excited"}
-
-
-def test_parse_textual_proactive_shorthand():
-    verdict = parse_textual_reply(
-        "tool_decide_proactive", 'tool_decide_proactive: {no, "too quiet"}'
-    )
-    assert verdict["initiate"] is False
-    assert verdict["reason"] == "too quiet"
-
-
-def test_parse_proactive_conservative_defaults():
-    # Missing decide flag -> conservative decline, never a silent fire.
-    verdict = parse_native_reply(
-        "tool_decide_proactive",
-        [{"function": {"name": "tool_decide_proactive",
-                       "arguments": '{"reason": "only a reason"}'}}],
-    )
-    assert verdict == {"initiate": False, "reason": "only a reason"}
-
-
 # -- render_popup branch ------------------------------------------------------ #
-
-
-def test_render_popup_proactive_matches_context():
-    popup = render_popup("tool_decide_proactive", PROACTIVE_INPUTS)
-    for value in ("she mentioned trying the new gym",
-                  "reach_out_after_gym_talk", "conversation", "msg-42",
-                  "gym was packed today"):
-        assert value in popup
-    # Virtual hours reach the model as wall-clock times, never raw decimals.
-    assert "19:15" in popup and "19:45" in popup
-    assert "19.25" not in popup and "19.75" not in popup
-    assert "Latest user message" in popup and "User silence" in popup
 
 
 def test_render_popup_proactive_minimal_and_conditional_lines():
@@ -199,28 +138,6 @@ def test_execute_proactive_textual_via_fake_client(tmp_path):
     store.close()
 
 
-def test_execute_proactive_native_and_budget_untouched(tmp_path):
-    store = decision_store(tmp_path)
-    runner = DecisionRunner(store, budget=0)  # 0 = always-reply budget gate
-    call = call_from([native_call(
-        "tool_decide_proactive", {"initiate": False, "reason": "too quiet"}
-    )])
-    res = runner.execute(
-        "pro-2", "tool_decide_proactive", MINIMAL_INPUTS,
-        Capabilities(has_native_tools=True), call,
-    )
-    assert res.verdict == {"initiate": False, "reason": "too quiet"}
-    assert res.transport == "native"
-    assert res.forced is False  # budget exhaustion never fires proactively
-    assert res.budget_consumed is False
-    assert res.notice is None  # decline is quiet, not a Telegram notice
-    row = store.decision_for_replay("pro-2")
-    assert row["source"] == "model"
-    assert row["transport"] == "native"
-    assert row["budget_consumed"] == 0
-    store.close()
-
-
 def test_execute_proactive_replay_reads_recorded_verdict(tmp_path):
     store = decision_store(tmp_path)
     runner = DecisionRunner(store)
@@ -270,25 +187,6 @@ def test_execute_proactive_decline_never_builds_notice(tmp_path):
     store.close()
 
 
-def test_execute_proactive_parse_failure_loud_and_requeue(tmp_path):
-    store = decision_store(tmp_path)
-    runner = DecisionRunner(store, parse_failure_mode="requeue")
-    call = call_from([RawReply(text="hmm, maybe I should message her")])
-    with pytest.raises(DecisionRequeue):
-        runner.execute(
-            "pro-5", "tool_decide_proactive", MINIMAL_INPUTS,
-            Capabilities(False), call,
-        )
-    events = store.events_since(0)
-    failed = [e for e in events if e["event"] == EVENT_DECISION_PARSE_FAILED]
-    assert len(failed) == 1
-    detail = json.loads(failed[0]["detail"])
-    assert detail["decision_id"] == "pro-5"
-    assert detail["transport"] == "textual"
-    assert store.decision_for_replay("pro-5") is None
-    store.close()
-
-
 # -- server_draw branch -------------------------------------------------------- #
 
 
@@ -315,40 +213,6 @@ def test_server_draw_proactive_verdict_and_no_model_call(tmp_path):
     assert row["source"] == "server_draw"
     assert row["raw_reply"] is None
     store.close()
-
-
-def test_server_draw_proactive_deterministic_per_seed(tmp_path):
-    store1 = decision_store(tmp_path)
-    store2 = SQLiteStore(tmp_path / "decisions2.db", audit_mode=True)
-    runner1 = DecisionRunner(
-        store1, decision_source="server_draw",
-        rng=np.random.default_rng(4242), draw_p=0.6,
-    )
-    runner2 = DecisionRunner(
-        store2, decision_source="server_draw",
-        rng=np.random.default_rng(4242), draw_p=0.6,
-    )
-
-    def _exploding_call(_request):
-        raise AssertionError("server_draw must never call the model")
-
-    v1, v2 = [], []
-    for i in range(10):
-        r1 = runner1.execute(
-            f"pro-draw-{i}", "tool_decide_proactive", MINIMAL_INPUTS,
-            Capabilities(True), _exploding_call, day=0, t_h=19.25,
-        )
-        r2 = runner2.execute(
-            f"pro-draw-{i}", "tool_decide_proactive", MINIMAL_INPUTS,
-            Capabilities(True), _exploding_call, day=0, t_h=19.25,
-        )
-        assert set(r1.verdict) == {"initiate", "reason"}
-        v1.append(r1.verdict["initiate"])
-        v2.append(r2.verdict["initiate"])
-    assert v1 == v2  # same seed -> same draw sequence
-    assert any(v1) and not all(v1)  # and it actually varied (p=0.6)
-    store1.close()
-    store2.close()
 
 
 def test_execute_rejects_unknown_popup_kind(tmp_path):

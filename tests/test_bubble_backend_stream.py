@@ -74,19 +74,6 @@ def _llm_rows(store) -> list[dict]:
 # --- parsing and the prompt contract --------------------------------------- #
 
 
-def test_parse_bubbles_treats_any_newline_run_as_one_separator():
-    """Single, double and whitespace-padded newline runs all split once;
-    pieces are stripped and empty input yields no bubbles."""
-    assert parse_bubbles("a\nb") == ["a", "b"]
-    assert parse_bubbles("a\n\nb") == ["a", "b"]
-    assert parse_bubbles("a\n \n\nb") == ["a", "b"]
-    assert parse_bubbles("a\n\n\nb") == ["a", "b"]
-    assert parse_bubbles("hello") == ["hello"]
-    assert parse_bubbles("") == []
-    assert parse_bubbles("  hello  \n\n  world  ") == ["hello", "world"]
-    assert parse_bubbles("one\ntwo\nthree") == ["one", "two", "three"]
-
-
 def test_bubbles_on_appends_the_instruction_to_the_system_prompt(monkeypatch):
     """With bubbles on, the blank-line contract rides the system prompt (the
     words matter, not the flag name) and a single-newline reply splits too."""

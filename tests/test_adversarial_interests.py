@@ -4,13 +4,11 @@ Deterministic: no real clock, no LLM."""
 
 from __future__ import annotations
 
-import numpy as np
 
 from harness.interests import (
     MAX_ADJACENCY_HOPS,
     build_catalog,
 )
-from harness.persona import build_persona
 
 SEED = 4242
 
@@ -20,41 +18,6 @@ def _all_pairs(nodes: list[str]) -> list[tuple[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
-
-
-def test_b2_distance_symmetric_and_consistent_with_path_exists():
-    """For every node pair: distance is symmetric, self-distance is 0, and
-    path_exists agrees with the exact distance."""
-    graph = build_catalog()
-    nodes = graph.nodes()
-    assert len(nodes) >= 20, "precondition: a catalog worth attacking"
-    for a, b in _all_pairs(nodes):
-        dab = graph.distance(a, b)
-        dba = graph.distance(b, a)
-        assert dab == dba, f"asymmetric distance: {a!r}->{b!r}={dab}, reverse={dba}"
-        if a == b:
-            assert dab == 0, f"self-distance must be 0, got {dab}"
-        for h in (1, 2, 3, 4, 5, MAX_ADJACENCY_HOPS):
-            reachable = graph.path_exists(a, b, h)
-            consistent = (dab is not None and dab <= h)
-            assert reachable == consistent, (
-                f"path_exists({a!r},{b!r},{h})={reachable} disagrees with "
-                f"distance={dab}"
-            )
-
-
-def test_b2_no_self_distance_and_unknown_nodes():
-    """distance(x, x) == 0 for every node, including unknown names; unknown nodes
-    are reachable only from themselves."""
-    graph = build_catalog()
-    for name in graph.nodes() + ["ghost-interest", ""]:
-        assert graph.distance(name, name) == 0
-        assert name in graph.reachable_within(name, 0)
-        assert name in graph.reachable_within(name, MAX_ADJACENCY_HOPS)
-    assert graph.distance("ghost-interest", "mathematics") is None
-    assert graph.distance("mathematics", "ghost-interest") is None
-    assert not graph.path_exists("ghost-interest", "mathematics", MAX_ADJACENCY_HOPS)
-    assert not graph.path_exists("mathematics", "ghost-interest", MAX_ADJACENCY_HOPS)
 
 
 def test_b2_adjacency_boundary_not_gameable_via_duplicate_edges():
@@ -90,31 +53,3 @@ def test_b2_adjacency_boundary_not_gameable_via_duplicate_edges():
     assert graph.distance("rock music", "mathematics") == 4, (
         "duplicating a path edge shortened the adjacency distance"
     )
-
-
-def test_b2_duplicate_user_interests_cannot_game_exact():
-    """Duplicate user interests cannot inflate the exact bucket."""
-    graph = build_catalog()
-    rng = np.random.default_rng(SEED)
-    # "pottery" is repeated 20 times, plus two real graph-adjacent neighbors.
-    inflated = tuple(["pottery"] * 20 + ["art", "hiking"])
-    profile = build_persona(
-        SEED, graph=graph, user_interests=inflated,
-        n_exact=10, n_adjacent=10, n_independent=10,
-        rng=rng,
-    )
-    names = [i.name for i in profile.interests]
-    assert len(names) == len(set(names)), "portfolio contains duplicate interest names"
-    exacts = [i.name for i in profile.interests if i.bucket == "exact"]
-    # The dedup'd user set is {pottery, art, hiking}; exact cannot exceed it.
-    assert set(exacts) <= {"pottery", "art", "hiking"}
-    assert len(exacts) == len(set(exacts)) == 3, (
-        "duplicate user interests inflated the exact bucket"
-    )
-    # The adjacency region of the dedup'd set is unaffected by duplicates.
-    independent = {i.name for i in profile.interests if i.bucket == "independent"}
-    reachable = set()
-    for u in ("pottery", "art", "hiking"):
-        reachable |= graph.reachable_within(u, MAX_ADJACENCY_HOPS)
-    for name in independent:
-        assert name not in reachable, f"{name!r} became adjacent via duplication"

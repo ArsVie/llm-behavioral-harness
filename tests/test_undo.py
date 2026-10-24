@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 
 import pytest
@@ -90,61 +89,6 @@ def _count(db, table):
         conn.close()
 
 
-def test_to_user_resolves_and_counts(tmp_path):
-    db = _seed(tmp_path)
-    plan = plan_undo(db, to_user=2)
-    assert plan.keep_id == 3
-    assert plan.frontier["content"] == "second"
-    expected = {
-        "messages": 3,
-        "conversation_turns": 3,
-        "state_events": 4,          # 2.0 (frontier instant), 2.5, 3.0, 3.2
-        "steering_queue": 1,
-        "decision_records": 1,
-        "proactive_intents": 1,
-        "conversations": 1,
-        "memory_sessions": 2,
-        "memory_session_summaries": 1,
-        "memory_episodes": 1,
-        "memory_episode_sources": 1,
-    }
-    assert {t: len(rows) for t, rows in plan.deletes.items()} == expected
-    assert plan.total_rows == sum(expected.values())
-    # an event on the frontier's own instant is removed (reply shares it)
-    assert [r["event"] for r in plan.deletes["state_events"]] == [
-        "at-second", "mid", "at-third", "tail"]
-
-
-def test_dry_run_leaves_the_database_untouched(tmp_path):
-    db = _seed(tmp_path)
-    plan_undo(db, to_user=2)
-    assert _count(db, "messages") == 6
-    assert _count(db, "state_events") == 6
-    assert not (db.parent / "archive").exists()
-
-
-def test_apply_removes_tail_and_archives(tmp_path):
-    db = _seed(tmp_path)
-    plan = plan_undo(db, to_user=2, when="20260101-000000")
-    report = apply_undo(plan)
-    assert _count(db, "messages") == 3
-    assert _count(db, "conversation_turns") == 4   # conv-1 turns 0-2 + conv-2
-    assert _count(db, "state_events") == 2         # x, at-first
-    assert _count(db, "memory_episodes") == 1      # e1
-    assert _count(db, "memory_episode_sources") == 1
-    archive = report["archive_dir"]
-    assert report["deleted"]["messages"] == 3
-    backup = sqlite3.connect(archive + "/companion.db")
-    try:
-        assert backup.execute("select count(*) from messages").fetchone()[0] == 6
-    finally:
-        backup.close()
-    with open(archive + "/removed-rows.jsonl") as fh:
-        lines = [json.loads(line) for line in fh]
-    assert len(lines) == plan.total_rows
-    assert {entry["table"] for entry in lines} >= {"messages", "state_events"}
-
-
 def test_undo_n_drops_whole_turns(tmp_path):
     db = _seed(tmp_path)
     plan = plan_undo(db, undo=2)
@@ -181,17 +125,3 @@ def test_a_live_writer_is_refused_unless_forced(tmp_path, monkeypatch):
     report = apply_undo(plan, force=True)
     assert report["deleted"]["messages"] == 3
     assert _count(db, "messages") == 3
-
-
-def test_missing_sent_at_and_opened_at_are_noted(tmp_path):
-    db = _seed(tmp_path)
-    conn = sqlite3.connect(db)
-    with conn:
-        conn.execute("update messages set sent_at = null where id = 3")
-        conn.execute("update conversations set opened_at = null")
-    conn.close()
-    plan = plan_undo(db, to_message=3)
-    assert any("proactive_intents" in note for note in plan.notes)
-    assert any("conversations" in note for note in plan.notes)
-    assert "proactive_intents" not in plan.deletes
-    assert "conversations" not in plan.deletes

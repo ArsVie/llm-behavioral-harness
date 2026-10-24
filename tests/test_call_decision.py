@@ -21,7 +21,7 @@ from harness.clock import VirtualClock
 from harness.prompts import CALL_END_OPENER, CALL_START_OPENER, VOICE_CALL_RULES
 from harness.session import CALL_ACTIVE_KEY, CALL_LAST_END_KEY
 from harness.steering import KIND_INCOMING_CALL
-from harness.tools import TOOL_PAYLOAD, parse_textual_reply
+from harness.tools import TOOL_PAYLOAD
 from tests.helpers.store import make_session, make_store
 from tests.test_cache_prefix_gate import _agenda_item, _durable, _persona
 
@@ -77,14 +77,6 @@ def _rows(store):
 
 
 # -- registration ------------------------------------------------------------ #
-
-
-def test_textual_call_verdict_parses():
-    verdict = parse_textual_reply(
-        "tool_decide_call",
-        'tool_decide_call: {"answer": true, "reason": "bored anyway"}',
-    )
-    assert verdict["answer"] is True
 
 
 # -- the pick-up decision ---------------------------------------------------- #

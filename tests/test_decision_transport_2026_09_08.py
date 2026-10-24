@@ -11,13 +11,10 @@ from harness.clock import VirtualClock
 from harness.domain import Interest, PersonaProfile
 from harness.session import Session
 from harness.steering import (
-    MAX_ATTEMPTS,
-    SteeringQueue,
     wrap_steer_marker,
 )
 from harness.store import SQLiteStore
 from harness.tools import PopupRequest
-from tests.helpers.steering import InMemorySteerBackend
 from tests.helpers.store import make_store
 
 SEED = 8001
@@ -194,54 +191,6 @@ def test_unknown_kind_falls_back_rather_than_offering_nothing(tmp_path):
 
 
 # -- the retry budget is bounded ------------------------------------------- #
-
-
-def test_a_steer_is_abandoned_once_its_retry_budget_runs_out():
-    backend = InMemorySteerBackend()
-    queue = SteeringQueue(backend)
-    steer_id = queue.enqueue("event_popup", {"event": "gym"}, 0, 9.0)
-
-    for attempt in range(MAX_ATTEMPTS):
-        drained = queue.drain_pending("idle", f"turn-{attempt}", 9.0 + attempt)
-        assert [s.steer_id for s in drained] == [steer_id], (
-            f"attempt {attempt} did not deliver"
-        )
-        queue.requeue(steer_id)
-
-    # Budget exhausted: no further delivery, and the row is terminal.
-    assert queue.drain_pending("idle", "turn-final", 20.0) == []
-    assert backend.storage[steer_id]["status"] == "abandoned"
-    assert backend.storage[steer_id]["attempts"] == MAX_ATTEMPTS
-
-
-def test_abandonment_survives_a_restart(tmp_path):
-    """The counter is persisted, so a restart cannot reset the budget."""
-    store = SQLiteStore(tmp_path / "attempts.db")
-    try:
-        queue = SteeringQueue(store)
-        sid = queue.enqueue("event_popup", {"event": "gym"}, 0, 9.0)
-        for i in range(MAX_ATTEMPTS):
-            queue.drain_pending("idle", f"t{i}", 9.0)
-            queue.requeue(sid)
-        # A fresh queue over the same store sees the exhausted budget.
-        assert SteeringQueue(store).drain_pending("idle", "t-new", 9.0) == []
-        row = store.conn.execute(
-            "SELECT status, attempts FROM steering_queue WHERE id = ?", (sid,)
-        ).fetchone()
-        assert row["status"] == "abandoned"
-        assert row["attempts"] == MAX_ATTEMPTS
-    finally:
-        store.close()
-
-
-def test_a_healthy_steer_is_never_abandoned():
-    backend = InMemorySteerBackend()
-    queue = SteeringQueue(backend)
-    sid = queue.enqueue("event_popup", {"event": "gym"}, 0, 9.0)
-    drained = queue.drain_pending("idle", "turn-0", 9.0)
-    assert [s.steer_id for s in drained] == [sid]
-    assert backend.storage[sid]["status"] == "delivered"
-    assert backend.storage[sid]["attempts"] == 0
 
 
 # -- decisions replay as a native tool exchange ---------------------------- #

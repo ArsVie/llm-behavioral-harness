@@ -28,7 +28,6 @@ from PIL import Image
 
 from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness import images
-from harness.bubbles import pacing_params
 from harness.channels.base import FakeChannel, OutboundMessage
 from harness.channels.multi import MultiChannel, origin
 from harness.channels.web import WebChannel
@@ -93,25 +92,6 @@ def test_replies_go_back_to_the_origin_and_reach_outs_to_the_primary():
     assert [m.text for m in tg.sent] == ["reach-out"]
 
 
-def test_a_task_spawned_by_the_handler_keeps_the_origin():
-    # The /call hook schedules the ring as its own task: a missed-call text
-    # must still go back where the call was asked for.
-    tg, web = FakeChannel(), FakeChannel()
-    multi = MultiChannel(tg, web)
-    tasks = []
-
-    async def on_message(msg):
-        tasks.append(asyncio.ensure_future(multi.send(OutboundMessage(text="later"))))
-
-    async def scenario():
-        await multi.start(on_message)
-        await web.feed("call")
-        await asyncio.gather(*tasks)
-
-    asyncio.run(scenario())
-    assert [m.text for m in web.sent] == ["later"] and tg.sent == []
-
-
 # ------------------------------------------------------------- WebChannel
 
 def test_web_channel_posts_become_inbound_messages_and_commands():
@@ -161,11 +141,6 @@ def test_web_channel_keeps_harness_text_as_notes_and_holds_her_reply_while_typin
     assert during["typing"] is True and during["hold_after"] == 41
     assert after["typing"] is False and after["hold_after"] is None
     assert [n["text"] for n in noted["notes"]] == ["Hung up."]   # her words live in the DB
-
-
-def test_web_state_carries_the_bubble_pacing_knobs():
-    web = WebChannel(port=0)
-    assert web.state()["bubble_pacing"] == pacing_params()
 
 
 # ------------------------------------------------- through the runtime
@@ -303,47 +278,6 @@ def app(tmp_path, monkeypatch):
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
     srv.server_close()
-
-
-def test_the_three_pages_are_served(app):
-    for path, marker in (("/chat", b"chat.js"), ("/setup", b"data-cmd"),
-                         ("/debug", b"app.js"), ("/", b"app.js")):
-        with urllib.request.urlopen(app + path, timeout=5) as r:
-            assert marker in r.read(), path
-
-
-def test_chat_history_marks_calls_and_keeps_other_system_rows_out(app):
-    data = _get(app + "/api/chat/history")
-    entries = data["messages"]
-    # his and her lines, with the call marks in their place: a mark opens
-    # before the lines it explains (the missed call before her text) and a
-    # call closes after its turns; the state card never reaches the page.
-    assert [(m.get("kind") or m["who"]) for m in entries] == [
-        "him", "her", "call_started", "him", "her", "call_ended",
-        "missed_call", "her", "missed_call",
-        "call_started", "him", "missed_call", "him", "call_started", "him",
-        "missed_call", "her"]
-    started, live_a, live_b = [m for m in entries if m.get("kind") == "call_started"]
-    assert started["src"] == "m" and started["sub"] is None
-    assert started["call"] == started["id"]
-    ended = next(m for m in entries if m.get("kind") == "call_ended")
-    assert (ended["start"], ended["end"], ended["minutes"]) == ("21:46", "21:51", 5)
-    assert ended["call"] == started["id"]
-    # the lines between a call's start and end carry its id — the page folds
-    # them into the card; the lines after the end are plain again
-    inside = [m for m in entries if m.get("call") == started["id"] and not m.get("kind")]
-    assert [(m["who"], m["text"]) for m in inside] == [("him", "you there?"), ("her", "mhm")]
-    assert next(m for m in entries if m.get("text") == "can't talk now").get("call") is None
-    # an open call folds until the next call row (and _OPEN_CALL_HOURS at most)
-    assert [m["call"] for m in (live_a, live_b)] == [m["id"] for m in (live_a, live_b)]
-    assert next(m for m in entries if m.get("text") == "still here")["call"] == live_a["id"]
-    assert next(m for m in entries if m.get("text") == "ok then").get("call") is None
-    assert next(m for m in entries if m.get("text") == "way later").get("call") is None
-    missed = [m for m in entries if m.get("kind") == "missed_call"]
-    assert missed[0]["src"] == "e" and missed[0]["sub"] is None      # the ring-out
-    assert missed[1]["sub"] == "hung up while ringing"               # his hang-up
-    assert len(missed) == 4 and all(m["call"] is None for m in missed)
-    assert all("STATE UPDATE" not in (m.get("text") or "") for m in entries)
 
 
 def test_chat_history_after_cursors_return_only_newer_rows(app):

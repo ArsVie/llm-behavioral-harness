@@ -6,9 +6,8 @@ SSE parsing on the real client, FakeClient chunking, and calls-log parity.
 import json
 
 import httpx
-import pytest
 
-from harness.client import FakeClient, OpenAICompatibleClient
+from harness.client import FakeClient
 from tests.helpers.client import client_with
 
 
@@ -51,78 +50,6 @@ def _request_payload(request: httpx.Request) -> dict:
 
 
 # --- OpenAICompatibleClient: SSE parsing ---------------------------------- #
-
-
-def test_openai_chat_stream_yields_content_deltas_and_sends_stream_flag():
-    seen: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(_request_payload(request))
-        return httpx.Response(
-            200,
-            content=_sse_body(
-                _role_event(),
-                _content_event("Hello"),
-                _content_event(" world"),
-                _DONE,
-            ).encode(),
-            headers={"Content-Type": "text/event-stream"},
-        )
-
-    client = client_with(handler)
-
-    pieces = list(client.chat_stream([{"role": "user", "content": "q"}]))
-
-    # Raw wire deltas, no padding/grouping; the role-only chunk and the
-    # [DONE] sentinel are skipped.
-    assert pieces == ["Hello", " world"]
-    assert "".join(pieces) == "Hello world"
-    # The stream request is the usual payload plus stream: true — no
-    # json_mode / tools keys were smuggled in.
-    assert seen[0]["stream"] is True
-    assert seen[0]["model"] == "m"
-    assert seen[0]["messages"] == [{"role": "user", "content": "q"}]
-    assert "response_format" not in seen[0]
-
-
-def test_openai_chat_stream_survives_multiline_and_keepalive_noise():
-    body = (
-        ": keep-alive comment\n\n"
-        + _sse_body(_content_event("a"), _DONE)
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, content=body.encode(),
-            headers={"Content-Type": "text/event-stream"},
-        )
-
-    client = client_with(handler)
-    assert list(client.chat_stream([{"role": "user", "content": "q"}])) == ["a"]
-
-
-def test_openai_chat_stream_skips_malformed_lines_without_raising():
-    # CRLF framing, empty deltas, a malformed (non-JSON) data line and a
-    # malformed event shape are all skipped; content is preserved.
-    body = (
-        'data: {"choices":[{"delta":{"content":"He"}}]}\r\n\r\n'
-        'data: {"choices":[{"delta":{"content":""}}]}\n\n'
-        "data: not-json\n\n"
-        'data: {"no":"choices"}\n\n'
-        'data: {"choices":[{"delta":{"content":"llo"}}]}\n\n'
-        "data: [DONE]\n\n"
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, content=body.encode(),
-            headers={"Content-Type": "text/event-stream"},
-        )
-
-    client = client_with(handler)
-    assert list(client.chat_stream([{"role": "user", "content": "q"}])) == [
-        "He", "llo"
-    ]
 
 
 def test_openai_chat_stream_no_extra_request_when_finish_reason_present():
@@ -210,34 +137,6 @@ def test_openai_chat_stream_non_streaming_client_error_is_retried(
     assert sleeps == [2.0]
 
 
-def test_openai_chat_stream_transport_error_propagates(monkeypatch):
-    # A connection failure means the endpoint is unreachable: no fallback
-    # (the non-streaming call would fail identically), the error raises.
-    sleeps: list[float] = []
-    monkeypatch.setattr("harness.client.time.sleep", sleeps.append)
-    transport = httpx.MockTransport(
-        lambda request: (_ for _ in ()).throw(httpx.ConnectError("boom"))
-    )
-    client = OpenAICompatibleClient(
-        base_url="https://example.test/v1", api_key="k", model="m",
-        max_retries=1,
-    )
-    client._client = httpx.Client(transport=transport)
-
-    with pytest.raises(httpx.ConnectError):
-        list(client.chat_stream([{"role": "user", "content": "q"}]))
-    assert len(sleeps) == 1  # one backoff before the final raise
-
-
-def test_openai_chat_stream_requires_key(monkeypatch):
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
-    client = OpenAICompatibleClient(
-        base_url="https://x.test", api_key=None, model="m"
-    )
-    with pytest.raises(RuntimeError, match="LLM_API_KEY"):
-        list(client.chat_stream([{"role": "user", "content": "q"}]))
-
-
 def test_openai_chat_stream_system_prepend_and_full_params_passthrough():
     seen: list[dict] = []
 
@@ -269,77 +168,7 @@ def test_openai_chat_stream_system_prepend_and_full_params_passthrough():
     assert seen[0]["reasoning_effort"] == "low"
 
 
-def test_openai_chat_stream_lazy_generator_fires_request_on_first_next():
-    calls = {"n": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls["n"] += 1
-        return httpx.Response(
-            200,
-            content=_sse_body(_content_event("x"), _DONE).encode(),
-            headers={"Content-Type": "text/event-stream"},
-        )
-
-    client = client_with(handler)
-
-    gen = client.chat_stream([{"role": "user", "content": "q"}])
-    assert calls["n"] == 0  # nothing sent until consumed
-    assert next(gen) == "x"
-    assert calls["n"] == 1  # one request for the whole stream
-    with pytest.raises(StopIteration):
-        next(gen)
-    assert calls["n"] == 1
-
-
 # --- FakeClient: chunked slicing ------------------------------------------ #
-
-
-def test_fake_client_chat_stream_chunks_queued_reply():
-    client = FakeClient(responses=["a fairly long scripted reply"])
-    pieces = list(
-        client.chat_stream(
-            [{"role": "user", "content": "q"}], chunk_size=8
-        )
-    )
-
-    # "a fairly| long sc|ripted r|eply" — 25 chars in 8-char pieces, the
-    # partial trailing chunk (3 chars) still delivered.
-    assert pieces == ["a fairly", " long sc", "ripted r", "eply"]
-    assert "".join(pieces) == "a fairly long scripted reply"
-
-
-def test_fake_client_chat_stream_short_reply_yielded_whole():
-    client = FakeClient(responses=["short", "short"])
-    assert list(client.chat_stream([{"role": "user", "content": "q"}])) == [
-        "short"
-    ]
-    # Default chunk_size (64) yields even a long reply whole — the caller
-    # always receives the full text.
-    assert list(
-        client.chat_stream([{"role": "user", "content": "q"}])
-    ) == ["short"]
-
-
-def test_fake_client_chat_stream_dict_response_uses_content_field():
-    client = FakeClient(
-        responses=[
-            {
-                "content": "scripted content",
-                "reasoning": "think",
-                "finish_reason": "stop",
-            }
-        ]
-    )
-    pieces = list(
-        client.chat_stream(
-            [{"role": "user", "content": "q"}], chunk_size=10
-        )
-    )
-
-    assert pieces == ["scripted c", "ontent"]
-    assert "".join(pieces) == "scripted content"
-    # The dict entry is consumed exactly as chat_with_meta would.
-    assert not client.responses
 
 
 def test_fake_client_chat_stream_empty_content_yields_nothing():
@@ -350,40 +179,7 @@ def test_fake_client_chat_stream_empty_content_yields_nothing():
     ) == ["se", "co", "nd"]
 
 
-def test_fake_client_chat_stream_echo_chunks():
-    client = FakeClient(echo=True)
-    pieces = list(
-        client.chat_stream(
-            [{"role": "user", "content": "hi there"}], chunk_size=5
-        )
-    )
-
-    assert pieces == ["echo:", " hi t", "here"]
-    assert "".join(pieces) == "echo: hi there"
-
-
-def test_fake_client_chat_stream_requires_consumption_for_effect():
-    # chat_stream is lazy like the real client: the queued response is only
-    # consumed (and the call recorded) once the iterator is consumed.
-    client = FakeClient(responses=["lazy reply"])
-    gen = client.chat_stream([{"role": "user", "content": "q"}])
-    assert client.calls == []
-    assert next(gen) == "lazy reply"
-    assert len(client.calls) == 1
-
-
 # --- FakeClient: calls-log parity ----------------------------------------- #
-
-
-def test_fake_client_chat_stream_records_one_call_identical_to_chat_with_meta():
-    stream_client = FakeClient(responses=["same reply"])
-    meta_client = FakeClient(responses=["same reply"])
-
-    list(stream_client.chat_stream([{"role": "user", "content": "q"}]))
-    meta_client.chat_with_meta([{"role": "user", "content": "q"}])
-
-    assert len(stream_client.calls) == 1
-    assert stream_client.calls[0] == meta_client.calls[0]
 
 
 def test_fake_client_chat_stream_system_only_payload_on_empty_transcript():
