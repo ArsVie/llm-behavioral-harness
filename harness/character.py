@@ -28,7 +28,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -334,6 +336,7 @@ def init_character(
     root: Path,
     card: Path | None = None,
     persona_file: Path | None = None,
+    persona_text: str | None = None,
     name: str | None = None,
     sprite_dirs: list[Path] = (),
     default_set: str | None = None,
@@ -343,32 +346,51 @@ def init_character(
 ) -> Character:
     """Write a character directory that links to existing assets, never copying them.
 
-    The persona comes from ``card`` (copied as ``card.json``) or is built from
+    The persona comes from ``card`` (copied as ``card.json``), from
+    ``persona_text`` (her description, as written), or is built from
     ``persona_file`` as a card whose description is the file's cleaned core,
-    which renders byte-identical to what the file gave before.
+    which renders byte-identical to what the file gave before. A failure
+    leaves nothing behind that this call wrote.
     """
-    from harness.persona_file import clean_core
-
     if not valid_slug(slug):
         raise CharacterError(f"{slug!r} is not a character slug")
     base = root / slug
     if (base / MANIFEST).exists():
         raise CharacterError(f"{base / MANIFEST} already exists")
+    fresh = not base.exists()
     base.mkdir(parents=True, exist_ok=True)
+    try:
+        return _init_into(base, slug, root=root, card=card, persona_file=persona_file,
+                          persona_text=persona_text, name=name, sprite_dirs=sprite_dirs,
+                          default_set=default_set, scenes_manifest=scenes_manifest,
+                          page_dir=page_dir, builtin_faces=builtin_faces)
+    except BaseException:
+        if fresh:
+            shutil.rmtree(base, ignore_errors=True)
+        raise
+
+
+def _init_into(base: Path, slug: str, *, root: Path, card: Path | None,
+               persona_file: Path | None, persona_text: str | None, name: str | None,
+               sprite_dirs: list[Path], default_set: str | None,
+               scenes_manifest: Path | None, page_dir: Path | None,
+               builtin_faces: bool) -> Character:
+    from harness.persona_file import clean_core
 
     if card is not None:
-        payload = card.read_bytes() if card.suffix.lower() == ".json" else None
-        if payload is None:
-            parsed = load_card(card)  # a PNG card: keep its fields as JSON
-            payload = json.dumps({"spec": "chara_card_v3", "spec_version": "3.0", "data": {
-                "name": parsed.name, "description": parsed.description,
-                "personality": parsed.personality, "scenario": parsed.scenario,
-                "first_mes": parsed.first_mes, "mes_example": parsed.mes_example,
-            }}, ensure_ascii=False, indent=2).encode("utf-8")
-        (base / "card.json").write_bytes(payload)
+        (base / "card.json").write_bytes(_card_payload(card))
+    elif persona_text is not None:
+        if not name:
+            raise CharacterError("a written persona needs her name")
+        if not persona_text.strip():
+            raise CharacterError("the persona is empty")
+        card_obj = {"spec": "chara_card_v3", "spec_version": "3.0",
+                    "data": {"name": name, "description": persona_text.strip()}}
+        (base / "card.json").write_text(
+            json.dumps(card_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     elif persona_file is not None:
         if not name:
-            raise CharacterError("a persona file needs --name for the card")
+            raise CharacterError("a persona file needs her name for the card")
         core = clean_core(persona_file.read_text(encoding="utf-8"))
         card_obj = {"spec": "chara_card_v3", "spec_version": "3.0",
                     "data": {"name": name, "description": core,
@@ -376,7 +398,7 @@ def init_character(
         (base / "card.json").write_text(
             json.dumps(card_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     else:
-        raise CharacterError("a character needs --card or --persona-file")
+        raise CharacterError("a character needs a card or a persona")
 
     manifest: dict[str, Any] = {"format": FORMAT, "persona": "card.json"}
 
@@ -421,6 +443,247 @@ def init_character(
     (base / MANIFEST).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return load_character(slug, root=root)
+
+
+
+# ------------------------------------------------------------------- edits
+#: The card fields the persona core is rendered from, so the ones worth
+#: editing (harness.cards.render_core); the rest ride along untouched.
+CARD_EDITABLE = ("name", "description", "personality")
+
+#: What an added background may be.
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _card_payload(card: Path) -> bytes:
+    """A card file as ``card.json`` bytes: a JSON card as is, a PNG card's fields as JSON."""
+    if card.suffix.lower() == ".json":
+        payload = card.read_bytes()
+        load_card(card)  # refuse a file that is not a card before it is kept
+        return payload
+    parsed = load_card(card)
+    return json.dumps({"spec": "chara_card_v3", "spec_version": "3.0", "data": {
+        "name": parsed.name, "description": parsed.description,
+        "personality": parsed.personality, "scenario": parsed.scenario,
+        "first_mes": parsed.first_mes, "mes_example": parsed.mes_example,
+    }}, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _write(path: Path, data: bytes) -> None:
+    """Replace ``path`` whole: a reader never sees half a file."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _guarded(slug: str, root: Path | None, paths: list[Path], change) -> Character:
+    """Run ``change`` and keep what it wrote only if the record still loads.
+
+    ``paths`` are the files ``change`` may rewrite; each is put back as it
+    was when the record no longer loads, so an edit can never leave a
+    character the bot or the page cannot read.
+    """
+    before = {p: (p.read_bytes() if p.is_file() else None) for p in paths}
+    try:
+        change()
+        return load_character(slug, root=root)
+    except (CharacterError, CardError, OSError, ValueError):
+        for p, data in before.items():
+            if data is None:
+                p.unlink(missing_ok=True)
+            else:
+                _write(p, data)
+        raise
+
+
+def _manifest_edit(slug: str, root: Path | None, edit) -> Character:
+    """Apply ``edit`` to the parsed manifest, then validate the whole record."""
+    character = load_character(slug, root=root)
+    path = character.root / MANIFEST
+
+    def change() -> None:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        edit(manifest, character)
+        _write(path, (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+    return _guarded(slug, root, [path], change)
+
+
+def edit_card(slug: str, fields: Mapping[str, str], *, root: Path | None = None) -> Character:
+    """Rewrite her name, description or personality on the card, keeping every other field."""
+    unknown = set(fields) - set(CARD_EDITABLE)
+    if unknown:
+        raise CharacterError(f"not an editable card field: {', '.join(sorted(unknown))}")
+    character = load_character(slug, root=root)
+    path = character.persona
+    if path.suffix.lower() != ".json":
+        raise CharacterError(f"{path.name} is not a JSON card; import one to edit it")
+
+    def change() -> None:
+        from harness.cards import render_core
+
+        card = json.loads(path.read_text(encoding="utf-8"))
+        data = card["data"] if isinstance(card.get("data"), dict) else card
+        for key, value in fields.items():
+            data[key] = str(value).strip()
+        _write(path, (json.dumps(card, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        render_core(load_card(path))  # an empty core is refused here
+
+    return _guarded(slug, root, [path], change)
+
+
+def replace_card(slug: str, card: Path, *, root: Path | None = None) -> Character:
+    """Swap her card for another one (a ``.json`` or ``.png`` export)."""
+    character = load_character(slug, root=root)
+    target = character.root / "card.json"
+
+    def change() -> None:
+        from harness.cards import render_core
+
+        _write(target, _card_payload(card))
+        render_core(load_card(target))
+        if character.persona != target:
+            raise CharacterError(f"{slug}: the persona is {character.persona.name}, not card.json")
+
+    return _guarded(slug, root, [target], change)
+
+
+def set_default_set(slug: str, row: str, *, root: Path | None = None) -> Character:
+    def edit(manifest: dict, character: Character) -> None:
+        if character.sprite_set(row) is None:
+            raise CharacterError(f"{slug}: no sprite row {row!r}")
+        manifest.setdefault("sprites", {})["default"] = row
+
+    return _manifest_edit(slug, root, edit)
+
+
+def add_sprite_set(slug: str, source: Path, *, name: str | None = None,
+                   outfit: str | None = None, pose: str | None = None,
+                   of: str | None = None, root: Path | None = None) -> Character:
+    """Link ``source`` (a directory with a ``manifest.json``) as a new sprite row."""
+    source = source.expanduser()
+    if not (source / "manifest.json").is_file():
+        raise CharacterError(f"{source} has no manifest.json")
+    row = name or source.name
+    character = load_character(slug, root=root)
+    link = character.root / "sprites" / row
+    if not _ASSET_NAME.match(row):
+        raise CharacterError(f"{row!r} is not a sprite row name")
+    if character.sprite_set(row) is not None:
+        raise CharacterError(f"{slug}: sprite row {row} is already listed")
+
+    def edit(manifest: dict, _character: Character) -> None:
+        entry: dict[str, str] = {"name": row, "dir": f"sprites/{row}"}
+        for key, value in (("outfit", outfit), ("pose", pose), ("of", of)):
+            if value:
+                entry[key] = value
+        sprites = manifest.setdefault("sprites", {})
+        sprites.setdefault("sets", []).append(entry)
+        sprites.setdefault("default", row)
+
+    _link(link, source)
+    try:
+        return _manifest_edit(slug, root, edit)
+    except BaseException:
+        link.unlink(missing_ok=True)
+        raise
+
+
+def remove_sprite_set(slug: str, row: str, *, root: Path | None = None) -> Character:
+    """Drop a sprite row. A linked set's link goes; drawn files are never touched."""
+    character = load_character(slug, root=root)
+    found = character.sprite_set(row)
+    if found is None:
+        raise CharacterError(f"{slug}: no sprite row {row!r}")
+
+    def edit(manifest: dict, _character: Character) -> None:
+        sprites = manifest.get("sprites") or {}
+        sprites["sets"] = [s for s in sprites.get("sets") or [] if s.get("name") != row]
+        if sprites.get("default") == row:
+            sprites["default"] = sprites["sets"][0]["name"] if sprites["sets"] else None
+        if not sprites["sets"]:
+            manifest.pop("sprites", None)
+
+    updated = _manifest_edit(slug, root, edit)
+    if found.dir.is_symlink():
+        found.dir.unlink()
+    return updated
+
+
+def set_default_background(slug: str, kind: str, name: str | None, *,
+                           root: Path | None = None) -> Character:
+    """The scene she starts in, or the page backdrop; ``None`` clears it."""
+    def edit(manifest: dict, _character: Character) -> None:
+        defaults = manifest.setdefault("default_backgrounds", {})
+        if name:
+            defaults[kind] = name
+        else:
+            defaults.pop(kind, None)
+
+    if kind not in BACKGROUND_KINDS:
+        raise CharacterError(f"{kind!r} is not a background kind")
+    return _manifest_edit(slug, root, edit)
+
+
+def add_background(slug: str, kind: str, name: str, data: bytes, suffix: str, *,
+                   root: Path | None = None) -> Character:
+    """Keep an uploaded image under ``backgrounds/added/`` and list it.
+
+    A scene's name is what she writes in ``[bg:name]``, so it is held to the
+    tag's lower-case spelling.
+    """
+    suffix = suffix.lower()
+    if kind not in BACKGROUND_KINDS:
+        raise CharacterError(f"{kind!r} is not a background kind")
+    if suffix not in _IMAGE_SUFFIXES:
+        raise CharacterError(f"a background is {', '.join(_IMAGE_SUFFIXES)}, not {suffix or 'no suffix'}")
+    if not (_LOOK_NAME if kind == "scene" else _ASSET_NAME).match(name or ""):
+        raise CharacterError(f"{name!r} is not a {kind} name"
+                             + (" (lower case, as she writes it in [bg:name])" if kind == "scene" else ""))
+    character = load_character(slug, root=root)
+    if character.background(name) is not None:
+        raise CharacterError(f"{slug}: background {name} is already listed")
+    target = character.root / "backgrounds" / "added" / f"{name}{suffix}"
+
+    def edit(manifest: dict, _character: Character) -> None:
+        manifest.setdefault("backgrounds", []).append(
+            {"name": name, "kind": kind, "file": f"backgrounds/added/{name}{suffix}"})
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _write(target, data)
+    return _manifest_edit(slug, root, edit)
+
+
+def remove_background(slug: str, name: str, *, root: Path | None = None) -> Character:
+    """Drop a background row; the image file stays where it is."""
+    def edit(manifest: dict, character: Character) -> None:
+        if character.background(name) is None:
+            raise CharacterError(f"{slug}: no background {name!r}")
+        manifest["backgrounds"] = [b for b in manifest.get("backgrounds") or []
+                                   if b.get("name") != name]
+        defaults = manifest.get("default_backgrounds") or {}
+        for kind in [k for k, v in defaults.items() if v == name]:
+            defaults.pop(kind)
+
+    return _manifest_edit(slug, root, edit)
+
+
+def create_from_upload(slug: str, *, root: Path | None = None, name: str | None = None,
+                       card_name: str | None = None, card_data: bytes | None = None,
+                       persona_text: str | None = None, persona_file: Path | None = None,
+                       sprite_dir: Path | None = None) -> Character:
+    """``init_character`` for the setup page: a card arrives as bytes, not a path."""
+    base = root if root is not None else characters_dir()
+    sprites = [sprite_dir.expanduser()] if sprite_dir else []
+    if card_data is not None:
+        suffix = Path(card_name or "card.json").suffix.lower() or ".json"
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp) / f"card{suffix}"
+            card.write_bytes(card_data)
+            return init_character(slug, root=base, card=card, sprite_dirs=sprites)
+    return init_character(slug, root=base, persona_text=persona_text,
+                          persona_file=persona_file.expanduser() if persona_file else None,
+                          name=name, sprite_dirs=sprites)
 
 
 def persona_parity(character: Character, persona_file: Path) -> str:

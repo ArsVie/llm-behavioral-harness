@@ -87,7 +87,7 @@ def live_processes(pattern: str = "live_companion") -> dict[str, int]:
     is unavailable.
     """
     try:
-        completed = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True,
+        completed = subprocess.run(["ps", "-ww", "-eo", "pid,args"], capture_output=True,
                                    text=True, timeout=5, check=False)
     except (OSError, subprocess.SubprocessError):
         return {}

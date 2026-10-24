@@ -125,11 +125,11 @@ def test_init_refuses_to_overwrite_a_character(lily):
 
 
 def test_init_needs_a_persona_source_and_a_name(tmp_path):
-    with pytest.raises(CharacterError, match="--card or --persona-file"):
+    with pytest.raises(CharacterError, match="a card or a persona"):
         init_character("x", root=tmp_path)
     persona = tmp_path / "p.md"
     persona.write_text("She is.", encoding="utf-8")
-    with pytest.raises(CharacterError, match="--name"):
+    with pytest.raises(CharacterError, match="her name"):
         init_character("y", root=tmp_path, persona_file=persona)
 
 
@@ -368,9 +368,13 @@ def test_the_cli_inits_lists_and_shows(tmp_path, capsys):
 def app(lily, tmp_path, monkeypatch):
     from observability import server as server_mod
 
+    from observability import run_setup
+
     _, root, _ = lily
     monkeypatch.setenv(CHARACTERS_DIR_ENV, str(root))
     monkeypatch.setenv(CHARACTER_ENV, "lily")
+    monkeypatch.setattr(run_setup, "LAUNCHER", tmp_path / "live_test.sh")
+    monkeypatch.setattr(run_setup, "_user_manager", lambda: None)
     runs = tmp_path / "runs"
     runs.mkdir()
     app = server_mod.serve(host="127.0.0.1", port=0, root=runs, context_window=1000,
@@ -391,6 +395,17 @@ def _get(url):
             return response.status, response.read()
     except urllib.error.HTTPError as error:
         return error.code, error.read()
+
+
+def _post(url, body, headers=None):
+    request = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read() or b"{}")
 
 
 def test_the_app_lists_and_details_characters(app):
@@ -424,3 +439,102 @@ def test_the_app_serves_a_characters_assets_through_the_registry(app):
                  "/characters/lily/backgrounds/nope",
                  "/characters/lily/card.json"):
         assert _get(f"{app}{path}")[0] == 404, path
+
+
+# ------------------------------------------------------------------ writes
+def test_the_setup_page_creates_and_edits_a_character(app, tmp_path):
+    import base64
+
+    status, made = _post(f"{app}/api/setup/character/create",
+                         {"slug": "mia", "name": "Mia", "mode": "text", "text": "Mia is calm."})
+    assert status == 200 and made == {"slug": "mia", "name": "Mia"}
+    assert _post(f"{app}/api/setup/character/card",
+                 {"slug": "mia", "fields": {"personality": "dry humour"}})[0] == 200
+    detail = json.loads(_get(f"{app}/api/setup/character?slug=mia")[1])
+    assert detail["persona"]["core"] == "Mia is calm.\n\ndry humour"
+    # An edit that would leave her unreadable is refused and nothing changes.
+    status, out = _post(f"{app}/api/setup/character/card",
+                        {"slug": "mia", "fields": {"name": " "}})
+    assert status == 400 and json.loads(_get(f"{app}/api/setup/character?slug=mia")[1])["name"] == "Mia"
+
+    sprites = _sprite_set(tmp_path / "art", "mia-v1")
+    assert _post(f"{app}/api/setup/character/sprites",
+                 {"slug": "mia", "action": "add", "source": str(sprites),
+                  "outfit": "uniform", "pose": "standing"})[1]["default_set"] == "mia-v1"
+    assert _get(f"{app}/characters/mia/sprites/mia-v1/smug.png") == (200, b"\x89PNG smug")
+    image = base64.b64encode(b"\x89PNG roof").decode()
+    for name in ("Roof", "roof"):  # a scene is named the way she tags it
+        status, out = _post(f"{app}/api/setup/character/backgrounds",
+                            {"slug": "mia", "action": "add", "kind": "scene", "name": name,
+                             "file_name": "r.png", "image": image})
+    assert status == 200 and out["backgrounds"] == ["roof"]
+    _post(f"{app}/api/setup/character/backgrounds",
+          {"slug": "mia", "action": "default", "kind": "scene", "name": "roof"})
+    assert load_character("mia").default_backgrounds == {"scene": "roof"}
+    assert _get(f"{app}/characters/mia/backgrounds/roof") == (200, b"\x89PNG roof")
+    _post(f"{app}/api/setup/character/sprites", {"slug": "mia", "action": "remove", "row": "mia-v1"})
+    assert load_character("mia").sprite_sets == () and (sprites / "smug.png").is_file()
+    assert _get(f"{app}/api/setup/card?slug=mia")[1].startswith(b"{")
+
+    # Another site's page cannot write, and neither can a form post.
+    assert _post(f"{app}/api/setup/character/create", {"slug": "x", "mode": "text"},
+                 {"Origin": "https://evil.example"})[0] == 403
+    form = urllib.request.Request(f"{app}/api/setup/run/stop", data=b"{}", method="POST",
+                                  headers={"Content-Type": "text/plain"})
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(form, timeout=10)
+    assert refused.value.code == 415
+
+
+LAUNCHER = """#!/usr/bin/env bash
+set -euo pipefail
+export LILY_OWNER_NAME="${{LILY_OWNER_NAME:-Ars}}"
+export HARNESS_DEBOUNCE="${{HARNESS_DEBOUNCE:-1}}"   # bursts -> one reply
+# the stand-in bot: a process whose command line names live_companion and its --db
+exec {python} -c "import time; time.sleep(120)" live_companion \\
+  --db {db} --seed 8003 \\
+  --day-planner --enable-commands
+"""
+
+
+def test_the_run_tab_saves_starts_stops_and_resets(app, tmp_path):
+    import sys
+
+    from observability import run_setup
+
+    db = tmp_path / "runs" / "live" / "companion.db"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"old run")
+    (db.parent / "service.log").write_text("old log", encoding="utf-8")
+    script = run_setup.LAUNCHER
+    script.write_text(LAUNCHER.format(python=sys.executable, db=db), encoding="utf-8")
+    script.chmod(0o755)
+
+    status, saved = _post(f"{app}/api/setup/run/save",
+                          {"settings": {"HARNESS_DEBOUNCE": "0", "HARNESS_CHARACTER": "lily"},
+                           "flags": {"day-planner": False}})
+    assert status == 200
+    text = script.read_text(encoding="utf-8")
+    assert 'HARNESS_DEBOUNCE:-0}"   # bursts -> one reply' in text
+    assert 'export HARNESS_CHARACTER="${HARNESS_CHARACTER:-lily}"' in text
+    assert saved["flags"] == ["enable-commands"] and saved["options"]["seed"] == "8003"
+    assert "# the stand-in bot" in text
+    assert _post(f"{app}/api/setup/run/save", {"settings": {"X": "$(reboot)"}})[0] == 400
+
+    try:
+        status, started = _post(f"{app}/api/setup/run/start", {})
+        assert status == 200 and started["pid"], started
+        assert _post(f"{app}/api/setup/run/start", {})[0] == 409
+        status, out = _post(f"{app}/api/setup/run/reset",
+                            {"character": "lily", "seed": 8004, "keep_onboarding": False})
+        assert status == 200 and out["pid"] != started["pid"]
+        archive = db.parent / "archive"
+        moved = next(archive.iterdir())
+        assert (moved / "companion.db").read_bytes() == b"old run"
+        assert (moved / "service.log").read_text(encoding="utf-8") == "old log"
+        assert run_setup.launcher_settings()["options"]["seed"] == "8004"
+        assert _post(f"{app}/api/setup/run/reset",
+                     {"character": "ghost", "seed": 1, "keep_onboarding": False})[0] == 400
+    finally:
+        _post(f"{app}/api/setup/run/stop", {})
+    assert run_setup._pid(db) is None

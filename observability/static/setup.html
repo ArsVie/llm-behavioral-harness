@@ -7,6 +7,99 @@
 <link rel="icon" type="image/png" href="/static/lily.png">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/phones.css">
+<style>
+/* Character | Assets | Run | Commands over the character record and the
+   launcher. Every write goes through /api/setup/*, which validates it before
+   anything is kept. */
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tabs .vbtn[aria-selected="true"] { background: var(--lav-soft); border-color: var(--lav); font-weight: 600; }
+.notice { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; padding: 8px 16px;
+  border: 1px solid var(--mint); border-radius: var(--radius-sm); background: var(--mint-soft);
+  color: #2f6a58; font-size: 13px; white-space: pre-wrap; }
+.notice[data-kind="error"] { border-color: var(--rose); background: var(--rose-soft); color: #8a4761; }
+.notice[data-kind="busy"] { border-color: var(--lav); background: var(--lav-soft); color: var(--plum); }
+.notice[hidden] { display: none; }
+.notice span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notice button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 16px; line-height: 1; padding: 0 2px; }
+.pane[hidden], .pane [hidden] { display: none !important; }
+.two { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; align-items: start; }
+.stack { display: grid; gap: 18px; }
+.body { padding: 6px 20px 16px; }
+.cards-list { display: grid; gap: 8px; padding: 6px 12px 14px; }
+.char-row { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 10px; align-items: center; text-align: left;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); cursor: pointer; font: inherit; color: inherit; }
+.char-row[aria-current="true"] { background: var(--lav-soft); border-color: var(--lav); }
+.char-row .thumb { width: 48px; height: 48px; border-radius: 12px; background: var(--paper-2) no-repeat; overflow: hidden; }
+.char-row b { display: block; }
+.char-row small { color: var(--ink-faint); font-size: 12px; }
+.char-row.new { border-style: dashed; background: transparent; }
+.char-row.new .thumb { display: grid; place-items: center; font-size: 22px; color: var(--ink-faint); }
+.kv { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 6px 12px; font-size: 13.5px; }
+.kv dt { color: var(--ink-faint); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.core { white-space: pre-wrap; font-size: 13.5px; line-height: 1.55; background: var(--paper); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 12px 14px; margin: 8px 0 0; max-height: 260px; overflow: auto; }
+.fields { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 10px; }
+.fields td { padding: 4px 6px; border-top: 1px solid var(--grey-soft); vertical-align: top; }
+.fields td:first-child { font-family: var(--mono); white-space: nowrap; }
+.fields .used { color: #2f6a58; font-weight: 600; }
+.fields .drop { color: var(--ink-faint); }
+.form { display: grid; gap: 10px; }
+.form label { display: grid; gap: 4px; font-size: 13px; }
+.form input, .form textarea, .form select { font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 8px 10px; min-width: 0; }
+.form textarea { min-height: 110px; resize: vertical; }
+.form .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.seg .btn[aria-checked="true"] { background: var(--lav-soft); border-color: var(--lav); font-weight: 600; }
+.persona-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 0 0; }
+.persona-head h3 { margin: 0; font-size: 14px; }
+.sets { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; padding: 6px 20px 16px; align-items: start; }
+.set { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); overflow: hidden;
+  text-align: left; font: inherit; color: inherit; padding: 0; display: grid; grid-template-rows: auto 1fr; }
+.set[aria-checked="true"] { border-color: var(--lav); box-shadow: 0 0 0 2px var(--lav); }
+.set .pic { height: 220px; background: linear-gradient(var(--paper-2), var(--card)); overflow: hidden; text-align: center; cursor: pointer; border: 0; padding: 0; width: 100%; }
+.set .pic img { display: inline-block; height: 220px; width: auto; max-width: none; }
+.set .meta { padding: 8px 10px; font-size: 12.5px; display: grid; gap: 4px; align-content: start; }
+.set .meta b { font-size: 13.5px; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; background: var(--mint-soft); color: #2f6a58; }
+.tag.of { background: var(--plum-soft); color: var(--plum); }
+.set .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.add-tile { border: 1px dashed var(--line); border-radius: var(--radius-sm); background: transparent; min-height: 140px;
+  color: var(--ink-faint); font: inherit; cursor: pointer; }
+.add-form { border: 1px dashed var(--lav); border-radius: var(--radius-sm); padding: 10px; background: var(--paper); }
+.faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; padding: 6px 20px 16px; }
+.face { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; align-items: center; padding: 6px 8px;
+  border: 1px solid var(--grey-soft); border-radius: var(--radius-sm); background: var(--paper); }
+.face .crop { width: 64px; height: 64px; border-radius: 10px; background-color: var(--paper-2); background-repeat: no-repeat; }
+.face .crop.none { display: grid; place-items: center; font-size: 11px; color: var(--rose); text-align: center; line-height: 1.2; }
+.face b { font-family: var(--mono); font-size: 12.5px; }
+.face p { margin: 2px 0 0; font-size: 12px; color: var(--ink-faint); }
+.face.missing { border-color: var(--rose); background: var(--rose-soft); }
+.bgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; padding: 6px 20px 16px; align-items: start; }
+.bg { position: relative; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; background: var(--paper); }
+.bg[aria-checked="true"] { border-color: var(--lav); box-shadow: 0 0 0 2px var(--lav); }
+.bg .pick { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; font: inherit; color: inherit; text-align: left; }
+.bg img { width: 100%; height: 110px; object-fit: cover; display: block; }
+.bg .meta { padding: 6px 10px; font-size: 12.5px; display: flex; justify-content: space-between; gap: 6px; }
+.bg .x { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line);
+  background: var(--paper); color: var(--ink-soft); cursor: pointer; font-size: 14px; line-height: 1; opacity: .85; }
+.bg .x:hover { background: var(--rose-soft); border-color: var(--rose); }
+.badge { font-family: inherit; white-space: nowrap; padding: 1px 8px; border-radius: 999px; font-size: 11px; background: var(--lav-soft); color: var(--plum); }
+.run-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.sub-h { margin: 14px 0 6px; font-size: 12px; color: var(--ink-faint); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+.sub-h:first-child { margin-top: 4px; }
+.feat { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; align-items: center; padding: 7px 0; border-top: 1px solid var(--grey-soft); font-size: 13.5px; cursor: default; }
+.feat:first-child { border-top: 0; }
+.feat input[type="checkbox"] { margin: 0; accent-color: var(--lav); }
+.feat-pick { grid-template-columns: minmax(0, 1fr) minmax(0, 220px); }
+.feat select, .feat input:not([type]) { font: inherit; padding: 2px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); min-width: 0; }
+.check-line { display: flex !important; grid-template-columns: none !important; gap: 8px; align-items: center; }
+.check-line input { accent-color: var(--lav); }
+@media (max-width: 900px) { .two, .run-grid { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .kv { grid-template-columns: 100px minmax(0, 1fr); } .set .pic, .set .pic img { height: 180px; } }
+</style>
 </head>
 <body>
 <div class="page page-narrow">
@@ -22,10 +115,125 @@
       <nav class="viewswitch pages" aria-label="Pages">
         <a class="vbtn" href="/chat">Chat</a><a class="vbtn" href="/debug">Debug</a><a class="vbtn" href="/setup" aria-current="page">Setup</a>
       </nav>
+      <div class="tabs viewswitch" role="tablist" aria-label="Setup sections">
+        <button class="vbtn" role="tab" data-tab="character" aria-selected="true">Character</button>
+        <button class="vbtn" role="tab" data-tab="assets" aria-selected="false">Assets</button>
+        <button class="vbtn" role="tab" data-tab="run" aria-selected="false">Run</button>
+        <button class="vbtn" role="tab" data-tab="commands" aria-selected="false">Commands</button>
+      </div>
     </div>
   </header>
 
-  <main class="setup-grid">
+  <div class="notice" id="notice" role="status" hidden><span></span><button type="button" aria-label="Dismiss">×</button></div>
+
+  <!-- ============================================================ Character -->
+  <main class="pane" id="pane-character">
+    <div class="two">
+      <section class="card">
+        <div class="card-head"><h2>Characters</h2></div>
+        <div class="cards-list" id="charlist"></div>
+      </section>
+      <div class="stack">
+        <section class="card" id="char-detail">
+          <div class="card-head"><h2 id="char-name">…</h2>
+            <span class="seg"><span class="chip" id="char-state" data-state="unknown">…</span>
+              <button class="btn btn-small" type="button" id="char-use" hidden>Run her…</button></span></div>
+          <div class="body">
+            <dl class="kv" id="char-kv"></dl>
+            <div class="persona-head"><h3>Persona</h3>
+              <span class="seg">
+                <button class="btn btn-small" type="button" id="card-edit">Edit card</button>
+                <label class="btn btn-small" title=".json or .png character card">Import card…<input type="file" id="card-import" accept=".json,.png" hidden></label>
+                <a class="btn btn-small" id="card-export" href="#" download>Export</a>
+              </span></div>
+            <form class="form" id="card-form" hidden style="margin-top:10px">
+              <label>Name <input name="name" required aria-label="Name"></label>
+              <label title="who she is">Description <textarea name="description" aria-label="Description" style="min-height:220px"></textarea></label>
+              <label title="a traits summary, appended to the description">Personality <textarea name="personality" aria-label="Personality"></textarea></label>
+              <div class="row"><button class="btn" type="submit">Save card</button><button class="btn btn-quiet" type="button" id="card-cancel">Cancel</button></div>
+            </form>
+            <pre class="core" id="core"></pre>
+            <table class="fields" id="fields"></table>
+          </div>
+        </section>
+        <section class="card" id="new-char" hidden>
+          <div class="card-head"><h2>New character</h2></div>
+          <form class="body form" id="new-form">
+            <label>Name <input name="name" aria-label="Name" autocomplete="off"></label>
+            <label title="her folder's name and her URL segment: a-z, 0-9, - and _">Slug <input name="slug" aria-label="Slug" autocomplete="off"></label>
+            <div>Persona
+              <div class="seg" role="radiogroup" id="new-mode" style="margin-top:4px">
+                <button class="btn btn-small" type="button" role="radio" data-mode="card" aria-checked="true">Character card</button>
+                <button class="btn btn-small" type="button" role="radio" data-mode="text" aria-checked="false">Write it here</button>
+                <button class="btn btn-small" type="button" role="radio" data-mode="file" aria-checked="false">From a persona file</button>
+              </div></div>
+            <label data-for="card">Card <input type="file" name="card" accept=".json,.png" aria-label="Card file"></label>
+            <label data-for="text" hidden title="who she is, in the second person or the third; it becomes her card's description">Who she is <textarea name="text" aria-label="Who she is" style="min-height:180px"></textarea></label>
+            <label data-for="file" hidden title="a persona .md on this machine; its front matter and headings are stripped">Persona file <input name="file" placeholder="~/.hermes/personas/her.md" aria-label="Persona file"></label>
+            <label>Sprites <select name="sprite-mode" aria-label="Sprite source"><option value="">None yet</option><option value="link">Link an existing set…</option></select></label>
+            <label data-for="link" hidden title="a sprite set directory holding manifest.json; linked, not copied">Set directory <input name="sprites" placeholder="~/amadeus/sprites/runs/…" aria-label="Set directory"></label>
+            <div><button class="btn" type="submit">Create</button></div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============================================================ Assets -->
+  <main class="pane stack" id="pane-assets" hidden>
+    <section class="card">
+      <div class="card-head"><h2>Sprite sets</h2></div>
+      <div class="sets" id="sets" role="radiogroup" aria-label="Sprite set"></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>Faces</h2><span class="chip" id="faces-hint" data-state="unknown"></span></div>
+      <div class="faces" id="faces"></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2 title="where she is; she moves with [bg:name], and starts in the default">Scenes</h2></div>
+      <div class="bgs" id="bg-scene" role="radiogroup" aria-label="Default scene"></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2 title="behind the chat while he is away">Page backdrops</h2></div>
+      <div class="bgs" id="bg-page" role="radiogroup" aria-label="Page backdrop"></div>
+    </section>
+  </main>
+
+  <!-- ============================================================ Run -->
+  <!-- What /debug cannot do: start the run, choose what the next start
+       uses, reset. How the run is going is /debug's. -->
+  <main class="pane run-grid" id="pane-run" hidden>
+    <section class="card">
+      <div class="card-head"><h2 title="what the launcher starts her with; a running bot picks it up on restart">Next start</h2>
+        <span class="seg"><span class="chip" id="run-state" data-state="unknown">…</span>
+          <button class="btn btn-small" type="button" id="run-save" disabled>Save</button>
+          <button class="btn btn-small" type="button" id="run-stop" hidden>Stop</button>
+          <button class="btn btn-small" type="button" id="run-toggle">Start</button></span></div>
+      <div class="body">
+        <h3 class="sub-h">Him</h3>
+        <div class="form" id="run-who"></div>
+        <h3 class="sub-h">Features</h3>
+        <div id="run-features"></div>
+        <h3 class="sub-h">Database</h3>
+        <dl class="kv" id="run-db"></dl>
+      </div>
+    </section>
+    <div class="stack">
+      <section class="card">
+        <div class="card-head"><h2>Reset</h2></div>
+        <div class="body form">
+          <label>Character <select id="reset-char" aria-label="Character"></select></label>
+          <label>Seed <input id="reset-seed" type="number" aria-label="Seed"></label>
+          <label class="check-line" title="carry over her persona row, his profile and his interests, so onboarding does not run again; only for the same character"><input type="checkbox" id="reset-keep"> Keep onboarding</label>
+          <div><button class="btn" type="button" id="reset-btn">Reset…</button></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ============================================================ Commands -->
+  <!-- Owner commands to the running bot, through its web channel. -->
+  <main class="pane setup-grid" id="pane-commands" hidden>
   <div>
     <section class="card">
       <div class="card-head"><h2>Now</h2></div>
@@ -76,9 +284,481 @@
   </main>
 
 </div>
-<script>
-// Each button sends one owner command through the bot's web channel; its
-// answer comes back as a note on /api/chat/state.
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const getJSON = async (url) => { const r = await fetch(url); const body = await r.json(); if (!r.ok) throw new Error(body.error || r.statusText); return body; };
+
+// ---------------------------------------------------------------- notice
+let noticeTimer = 0;
+function notice(text, kind = "ok") {
+  clearTimeout(noticeTimer);
+  $("notice").hidden = false; $("notice").dataset.kind = kind;
+  $("notice").firstChild.textContent = text;
+  if (kind === "ok") noticeTimer = setTimeout(() => ($("notice").hidden = true), 5000);
+}
+$("notice").lastChild.onclick = () => ($("notice").hidden = true);
+
+// Every write: JSON in, JSON out; an error is the notice's, not a thrown dialog.
+async function post(path, body, busy) {
+  if (busy) notice(busy, "busy");
+  const r = await fetch("/api/setup/" + path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify(body) });
+  const out = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) { notice(out.error || r.statusText, "error"); throw new Error(out.error); }
+  return out;
+}
+const fileB64 = (file) => new Promise((ok, bad) => {
+  const reader = new FileReader();
+  reader.onload = () => ok(String(reader.result).split(",")[1] || "");
+  reader.onerror = () => bad(reader.error);
+  reader.readAsDataURL(file);
+});
+// A button that is busy while its write runs.
+async function busy(button, work) {
+  button.disabled = true;
+  try { await work(); } catch { /* the notice has it */ } finally { button.disabled = false; }
+}
+
+// Tabs: the hash keeps the tab across reloads.
+const TABS = ["character", "assets", "run", "commands"];
+function show(tab) {
+  if (!TABS.includes(tab)) tab = "character";
+  document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+  for (const t of TABS) $("pane-" + t).hidden = t !== tab;
+  history.replaceState(null, "", location.search + "#" + tab);
+}
+document.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
+show((location.hash || "#character").slice(1));
+addEventListener("hashchange", () => show((location.hash || "#character").slice(1)));
+
+// ---------------------------------------------------------------- state
+let list = { characters: [] }, c = null, manifests = {}, chosenSet = null;
+const thumbs = {};  // slug -> {manifest, url} of her default set
+
+const fileOf = (m, base, face) => { const rel = m?.files?.[face]; return rel ? base + rel.split("/").pop() : null; };
+// The face crop of a full-figure frame, from the set's own face_box.
+function crop(node, m, base, face, size) {
+  const url = fileOf(m, base, face);
+  if (!m || !url) return false;
+  const [x0, y0, x1] = m.face_box || [0, 0, 768];
+  const s = size / (x1 - x0);
+  node.style.backgroundImage = `url("${url}")`;
+  node.style.backgroundSize = `${768 * s}px auto`;
+  node.style.backgroundPosition = `${-x0 * s}px ${-y0 * s}px`;
+  return true;
+}
+const faceOf = (m) => m?.default_expression || (m?.files?.smug ? "smug" : Object.keys(m?.files || {})[0]);
+
+async function loadList() {
+  list = await getJSON("/api/setup/characters");
+  await Promise.all(list.characters.map(async (item) => {
+    if (!item.default_set || thumbs[item.slug]?.set === item.default_set) return;
+    const base = `/characters/${item.slug}/sprites/${item.default_set}/`;
+    try { thumbs[item.slug] = { set: item.default_set, base, m: await getJSON(base + "manifest.json") }; }
+    catch { thumbs[item.slug] = { set: item.default_set, base, m: null }; }
+  }));
+}
+async function loadCharacter(slug) {
+  c = await getJSON("/api/setup/character?slug=" + encodeURIComponent(slug));
+  manifests = {};
+  await Promise.all(c.sprite_sets.map(async (s) => {
+    try { manifests[s.name] = await getJSON(s.url + "manifest.json"); } catch { manifests[s.name] = null; }
+  }));
+  chosenSet = c.sprite_sets.find((s) => s.name === chosenSet?.name) || c.sprite_sets.find((s) => s.name === c.default_set) || c.sprite_sets[0] || null;
+  const q = new URLSearchParams(location.search); q.set("c", slug);
+  history.replaceState(null, "", "?" + q + location.hash);
+}
+// After a write: reread what it touched and redraw.
+async function refresh(slug = c?.slug) {
+  await loadList();
+  if (slug) await loadCharacter(slug);
+  drawList(c?.slug); drawCharacter(); drawAssets(); drawResetChars();
+}
+
+// ---------------------------------------------------------------- Character
+function drawList(selected) {
+  const box = $("charlist"); box.replaceChildren();
+  for (const item of list.characters) {
+    const b = el("button", "char-row"); b.type = "button";
+    b.setAttribute("aria-current", String(selected === item.slug));
+    const t = el("span", "thumb"); const th = thumbs[item.slug];
+    if (th) crop(t, th.m, th.base, faceOf(th.m), 48);
+    const txt = el("span"); txt.append(el("b", null, item.name), el("small", null, item.active ? "next run" : item.slug));
+    b.title = `${item.slug} · ${item.sprite_sets.length} sprite sets · ${item.backgrounds} backgrounds`;
+    b.append(t, txt);
+    b.onclick = async () => {
+      $("char-detail").hidden = false; $("new-char").hidden = true;
+      await loadCharacter(item.slug); drawList(item.slug); drawCharacter(); drawAssets();
+    };
+    box.append(b);
+  }
+  for (const line of list.errors || []) box.append(el("div", "face missing", line));
+  const n = el("button", "char-row new"); n.type = "button";
+  n.setAttribute("aria-current", String(selected === "+"));
+  n.append(el("span", "thumb", "+"), el("span", null, "New character"));
+  n.onclick = () => { $("char-detail").hidden = true; $("new-char").hidden = false; drawList("+"); };
+  box.append(n);
+}
+function drawCharacter() {
+  if (!c) { $("char-detail").hidden = true; $("new-char").hidden = false; return; }
+  $("char-name").textContent = c.name;
+  $("char-state").dataset.state = c.active ? "live" : "idle";
+  $("char-state").textContent = c.active ? "the next run" : "not in the run";
+  $("char-use").hidden = c.active;
+  const kv = [["Slug", c.slug], ["Persona", c.persona.file],
+              ["Faces", Array.isArray(c.faces) ? `${c.faces.length} in faces.json` : "built-in"],
+              ["Sprite sets", c.sprite_sets.map((s) => s.name + (s.name === c.default_set ? " (default)" : "")).join(", ") || "none"],
+              ["Backgrounds", `${c.backgrounds.filter((b) => b.kind === "scene").length} scenes, ${c.backgrounds.filter((b) => b.kind === "page").length} page`]];
+  $("char-kv").replaceChildren(...kv.flatMap(([k, v]) => [el("dt", null, k), el("dd", null, v)]));
+  $("core").textContent = c.persona.core || c.persona.error;
+  $("card-export").href = "/api/setup/card?slug=" + encodeURIComponent(c.slug);
+  $("card-edit").disabled = !c.persona.card;
+  // The import report: only fields the card actually carries.
+  $("fields").replaceChildren(...(c.persona.fields || []).filter((f) => f.chars || f.used).map((f) => {
+    const tr = el("tr"); tr.title = f.reason;
+    tr.append(el("td", null, f.field), el("td", f.used ? "used" : "drop", f.used ? "used" : "dropped"),
+              el("td", null, `${f.chars} chars`));
+    return tr;
+  }));
+}
+$("char-use").onclick = () => { $("reset-char").value = c.slug; resetWhat(); show("run"); };
+
+// Edit card: the three fields the core is rendered from.
+const cardForm = $("card-form");
+$("card-edit").onclick = () => {
+  for (const k of ["name", "description", "personality"]) cardForm.elements[k].value = c.persona.card?.[k] || "";
+  cardForm.hidden = false; $("core").hidden = true;
+};
+$("card-cancel").onclick = () => { cardForm.hidden = true; $("core").hidden = false; };
+cardForm.onsubmit = (e) => {
+  e.preventDefault();
+  const fields = Object.fromEntries(["name", "description", "personality"].map((k) => [k, cardForm.elements[k].value]));
+  busy(cardForm.querySelector("[type=submit]"), async () => {
+    await post("character/card", { slug: c.slug, fields });
+    cardForm.hidden = true; $("core").hidden = false;
+    await refresh(); notice("Card saved. A running bot picks it up on restart.");
+  });
+};
+$("card-import").onchange = async () => {
+  const file = $("card-import").files[0]; $("card-import").value = "";
+  if (!file || !confirm(`Replace ${c.name}'s card with ${file.name}?`)) return;
+  try {
+    await post("character/card/import", { slug: c.slug, card_name: file.name, card: await fileB64(file) });
+    await refresh(); notice(`Card imported from ${file.name}.`);
+  } catch { /* noticed */ }
+};
+
+// New character.
+const newForm = $("new-form");
+let mode = "card", slugTouched = false;
+const slugify = (s) => s.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/[\s_]+/g, "-").replace(/^-+/, "").slice(0, 64);
+newForm.elements.name.oninput = () => { if (!slugTouched) newForm.elements.slug.value = slugify(newForm.elements.name.value); };
+newForm.elements.slug.oninput = () => { slugTouched = newForm.elements.slug.value !== ""; };
+function drawMode() {
+  $("new-mode").querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.mode === mode)));
+  newForm.querySelectorAll("[data-for]").forEach((n) => {
+    n.hidden = n.dataset.for === "link" ? newForm.elements["sprite-mode"].value !== "link" : n.dataset.for !== mode;
+  });
+}
+$("new-mode").querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { mode = b.dataset.mode; drawMode(); }));
+newForm.elements["sprite-mode"].onchange = drawMode;
+drawMode();
+newForm.onsubmit = (e) => {
+  e.preventDefault();
+  const f = newForm.elements;
+  busy(newForm.querySelector("[type=submit]"), async () => {
+    const body = { slug: f.slug.value.trim(), name: f.name.value.trim(), mode,
+                   sprites: f["sprite-mode"].value === "link" ? f.sprites.value.trim() : "" };
+    if (mode === "card") {
+      const file = f.card.files[0];
+      if (!file) { notice("Choose a card file.", "error"); return; }
+      Object.assign(body, { card_name: file.name, card: await fileB64(file) });
+    } else if (mode === "text") body.text = f.text.value;
+    else body.file = f.file.value.trim();
+    const made = await post("character/create", body);
+    newForm.reset(); slugTouched = false; mode = "card"; drawMode();
+    $("char-detail").hidden = false; $("new-char").hidden = true;
+    await refresh(made.slug);
+    notice(`${made.name} is created. Add her sprites and scenes under Assets, then pick her in Run → Reset.`);
+  });
+};
+
+// ---------------------------------------------------------------- Assets
+function drawSets() {
+  const box = $("sets"); box.replaceChildren();
+  for (const s of c.sprite_sets) {
+    const m = manifests[s.name];
+    const card = el("div", "set"); card.setAttribute("role", "radio");
+    card.setAttribute("aria-checked", String(s === chosenSet));
+    const pic = el("button", "pic"); pic.type = "button"; pic.title = "show its faces";
+    const url = fileOf(m, s.url, faceOf(m));
+    if (url) { const img = el("img"); img.src = url; img.alt = s.name; pic.append(img); }
+    pic.onclick = () => { chosenSet = s; drawSets(); drawFaces(); };
+    const meta = el("div", "meta"); meta.append(el("b", null, s.label || s.name));
+    const tags = el("div", "tags");
+    if (s.name === c.default_set) tags.append(el("span", "tag", "default"));
+    if (s.outfit) tags.append(el("span", "tag of", `${s.outfit} / ${s.pose}`));
+    if (s.of) tags.append(el("span", "tag of", "variant of " + s.of));
+    if (!m) tags.append(el("span", "tag of", "no manifest"));
+    // Faces the set draws, against the vocabulary she is told about.
+    const drawn = m ? Object.keys(m.files).filter((k) => !k.includes("__") && !["base", "blink", "talk_open"].includes(k)) : [];
+    const vocab = new Set((Array.isArray(c.faces) ? c.faces : []).map((f) => f.name));
+    if (vocab.size) tags.append(el("span", "tag", `${drawn.filter((k) => vocab.has(k)).length} of ${vocab.size} faces`));
+    meta.append(tags);
+    const acts = el("div", "acts");
+    if (s.name !== c.default_set) {
+      const def = el("button", "btn btn-small", "Make default"); def.type = "button";
+      def.onclick = () => busy(def, async () => { await post("character/sprites", { slug: c.slug, action: "default", row: s.name }); await refresh(); notice(`${s.name} is her default set.`); });
+      acts.append(def);
+    }
+    const rm = el("button", "btn btn-small btn-quiet", "Remove"); rm.type = "button";
+    rm.title = "drops the row; the drawn frames stay where they are";
+    rm.onclick = () => { if (confirm(`Remove the ${s.name} row from ${c.name}? The frames on disk stay.`))
+      busy(rm, async () => { await post("character/sprites", { slug: c.slug, action: "remove", row: s.name }); await refresh(); notice(`${s.name} removed.`); }); };
+    acts.append(rm);
+    meta.append(acts);
+    card.append(pic, meta); box.append(card);
+  }
+  box.append(addTile("+ Add a set", [
+    ["source", "Set directory", "a directory holding manifest.json; linked, not copied", "~/amadeus/sprites/runs/…"],
+    ["row", "Name", "defaults to the directory's name", "optional"],
+    ["outfit", "Outfit", "with a pose, she can switch to it with [outfit:name]", "optional"],
+    ["pose", "Pose", "with an outfit, [pose:name]", "optional"],
+  ], async (values) => {
+    await post("character/sprites", { slug: c.slug, action: "add", ...values });
+    await refresh(); notice("Set added. A running bot learns new outfits and poses on restart.");
+  }));
+}
+// A dashed tile that opens into a small form.
+function addTile(label, inputs, submit, file) {
+  const wrap = el("div");
+  const tile = el("button", "add-tile", label); tile.type = "button"; tile.style.width = "100%";
+  const form = el("form", "add-form form"); form.hidden = true;
+  for (const [name, text, help, placeholder] of inputs) {
+    const l = el("label"); l.append(text); l.title = help || "";
+    const i = el("input"); i.name = name; i.placeholder = placeholder || ""; i.setAttribute("aria-label", text);
+    l.append(i); form.append(l);
+  }
+  if (file) { const l = el("label"); l.append("Image"); const i = el("input"); i.type = "file"; i.name = "file"; i.accept = "image/png,image/jpeg,image/webp"; l.append(i); form.append(l); }
+  const row = el("div", "row"); const ok = el("button", "btn btn-small", "Add"); ok.type = "submit";
+  const cancel = el("button", "btn btn-small btn-quiet", "Cancel"); cancel.type = "button";
+  row.append(ok, cancel); form.append(row);
+  tile.onclick = () => { tile.hidden = true; form.hidden = false; form.querySelector("input").focus(); };
+  cancel.onclick = () => { tile.hidden = false; form.hidden = true; };
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const values = Object.fromEntries(inputs.map(([name]) => [name, form.elements[name].value.trim()]));
+    busy(ok, () => submit(values, file ? form.elements.file.files[0] : null));
+  };
+  wrap.append(tile, form); return wrap;
+}
+function drawFaces() {
+  const box = $("faces"); box.replaceChildren();
+  const faces = Array.isArray(c.faces) ? c.faces : [];
+  let missing = 0;
+  for (const f of faces) {
+    const row = el("div", "face"); const t = el("div", "crop");
+    if (!chosenSet || !crop(t, manifests[chosenSet.name], chosenSet.url, f.name, 64)) { t.classList.add("none"); t.textContent = "no frame in this set"; row.classList.add("missing"); missing++; }
+    const txt = el("div"); txt.append(el("b", null, f.name), el("p", null, f.description));
+    row.append(t, txt); box.append(row);
+  }
+  const where = chosenSet ? chosenSet.name : "no set";
+  $("faces-hint").textContent = !faces.length ? "built-in vocabulary" : missing ? `${missing} missing in ${where}` : `all ${faces.length} in ${where}`;
+  $("faces-hint").dataset.state = missing ? "stale" : "live";
+}
+function drawBackgrounds(kind) {
+  const box = $("bg-" + kind); box.replaceChildren();
+  const def = c.default_backgrounds[kind];
+  for (const bg of c.backgrounds.filter((b) => b.kind === kind)) {
+    const card = el("div", "bg"); card.setAttribute("role", "radio"); card.setAttribute("aria-checked", String(bg.name === def));
+    const pick = el("button", "pick"); pick.type = "button";
+    pick.title = bg.name === def ? "the default" : "make it the default";
+    const img = el("img"); img.src = bg.url; img.alt = bg.name; img.loading = "lazy";
+    const meta = el("div", "meta"); meta.append(el("b", null, bg.name));
+    if (bg.name === def) meta.append(el("span", "badge", "default"));
+    pick.append(img, meta);
+    pick.onclick = () => { if (bg.name !== def) busy(pick, async () => {
+      await post("character/backgrounds", { slug: c.slug, action: "default", kind, name: bg.name });
+      await refresh(); notice(`${bg.name} is the default ${kind === "scene" ? "scene" : "backdrop"}.`); }); };
+    const x = el("button", "x", "×"); x.type = "button"; x.title = "remove from the list; the image stays on disk"; x.setAttribute("aria-label", "Remove " + bg.name);
+    x.onclick = () => { if (confirm(`Remove ${bg.name} from ${c.name}'s ${kind === "scene" ? "scenes" : "backdrops"}?`))
+      busy(x, async () => { await post("character/backgrounds", { slug: c.slug, action: "remove", name: bg.name }); await refresh(); notice(`${bg.name} removed.`); }); };
+    card.append(pick, x); box.append(card);
+  }
+  box.append(addTile(kind === "scene" ? "+ Add a scene" : "+ Add a backdrop",
+    [["name", "Name", kind === "scene" ? "what she writes in [bg:name]: lower case" : "", kind === "scene" ? "rooftop" : "night"]],
+    async (values, file) => {
+      if (!file) { notice("Choose an image.", "error"); return; }
+      await post("character/backgrounds", { slug: c.slug, action: "add", kind, name: values.name,
+                                            file_name: file.name, image: await fileB64(file) }, "Uploading…");
+      await refresh(); notice(`${values.name} added.` + (kind === "scene" ? " She learns new scenes on restart." : ""));
+    }, true));
+}
+function drawAssets() {
+  if (!c) return;
+  drawSets(); drawFaces(); drawBackgrounds("scene"); drawBackgrounds("page");
+}
+
+// ---------------------------------------------------------------- Run
+let run = null;
+const FEATURES = [
+  ["HARNESS_DECISIONS", "Decision layer", "steers, event pop-ups, whether to reply or reach out"],
+  ["HARNESS_DEBOUNCE", "One reply per burst", "waits 2 s after his last message, 8 s at most"],
+  ["HARNESS_TYPING", "Typing indicator", "while she writes, plus her mood's delay"],
+  ["HARNESS_TWO_PHASE_CLOSE", "Two-step goodbye", "she says she is going, then decides"],
+  ["HARNESS_WEB_CHAT", "Web chat", "the /chat page, on 127.0.0.1:8791"],
+  ["HARNESS_MEMORY_FORK", "End-of-day memory", "what she learned about him becomes episodes and his user model"],
+  ["--day-planner", "Day planner", "one call at rollover turns her arcs and interests into concrete plans"],
+  ["--enable-commands", "Telegram commands", "/help /status /mute and the command menu"],
+  ["--accept-resume-gap", "Resume after an outage", "fills in the quiet days instead of refusing to start"],
+];
+const WHO = [["LILY_OWNER_NAME", "Name", "LILY_OWNER_NAME"],
+             ["LILY_OWNER_INTERESTS", "Interests", "LILY_OWNER_INTERESTS: comma separated; a name off the catalog works but brings no neighbours"],
+             ["HARNESS_TZ", "Timezone", "HARNESS_TZ: a restart resumes at the real local hour"]];
+// Read by Save: [kind, key, read()] for every control, with its value as loaded.
+let controls = [];
+const when = (t) => new Date(t * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+async function loadRun() { run = await getJSON("/api/setup/run"); drawRun(); }
+function drawRun() {
+  const r = run.run, L = run.launcher;
+  const up = Boolean(run.pid);
+  $("run-state").dataset.state = L.error ? "stale" : up ? "live" : r ? "idle" : "unknown";
+  $("run-state").textContent = L.error ? "no launcher" : up ? "running" : r ? "stopped" : "no database yet";
+  $("run-state").title = r ? `${r.path} · last write ${when(r.last_write)}` + (r.pid ? ` · pid ${r.pid}` : "") : L.script;
+  $("run-toggle").textContent = up ? "Restart" : "Start";
+  $("run-toggle").disabled = Boolean(L.error);
+  $("run-stop").hidden = !up;
+  if (L.error) { $("run-who").replaceChildren(el("p", null, L.error)); $("run-features").replaceChildren(); $("run-db").replaceChildren(); return; }
+
+  controls = [];
+  const env = Object.fromEntries((L.settings || []).map((x) => [x.name, x]));
+  const track = (kind, key, node, read) => { const at = read(); controls.push({ kind, key, read, at }); node.addEventListener("input", dirty); node.addEventListener("change", dirty); };
+  $("run-who").replaceChildren(...WHO.map(([key, label, help]) => {
+    const w = el("label"); w.append(label); w.title = help;
+    const i = el("input"); i.value = env[key]?.value ?? ""; i.setAttribute("aria-label", label); w.append(i);
+    track("settings", key, i, () => i.value.trim()); return w;
+  }));
+  const flags = new Set(L.flags || []);
+  const known = new Set(FEATURES.map(([k]) => k));
+  const rows = FEATURES.map(([key, name, help]) => {
+    const flag = key.startsWith("--");
+    const row = el("label", "feat"); row.title = `${key}: ${help}`;
+    const box = el("input"); box.type = "checkbox";
+    box.checked = flag ? flags.has(key.slice(2)) : env[key]?.value === "1";
+    row.append(box, el("span", null, name));
+    if (flag) track("flags", key.slice(2), box, () => box.checked);
+    else track("settings", key, box, () => (box.checked ? "1" : env[key] ? "0" : undefined));
+    return row;
+  });
+  {
+    const row = el("label", "feat feat-pick"); row.title = "HARNESS_THINKING_EFFORT: caps reasoning so it cannot eat the reply's token budget";
+    const pick = el("select"); pick.setAttribute("aria-label", "Thinking effort");
+    const now = env.HARNESS_THINKING_EFFORT?.value;
+    if (!now) pick.append(el("option", null, ""));
+    for (const v of ["low", "medium", "high"]) { const o = el("option", null, v); o.selected = v === now; pick.append(o); }
+    row.append(el("span", null, "Thinking effort"), pick); rows.push(row);
+    track("settings", "HARNESS_THINKING_EFFORT", pick, () => pick.value || undefined);
+  }
+  // Anything the launcher sets that this page has no words for still shows,
+  // editable as written; the ones the character replaces do not.
+  const handled = new Set([...known, ...WHO.map(([k]) => k), "HARNESS_THINKING_EFFORT", "HARNESS_CHARACTER", "LILY_COMPANION_NAME", "HARNESS_PERSONA_FILE"]);
+  for (const x of L.settings || []) if (!handled.has(x.name)) {
+    const row = el("label", "feat feat-pick"); row.title = x.note || "";
+    const i = el("input"); i.value = x.value; i.setAttribute("aria-label", x.name);
+    row.append(el("code", null, x.name), i); rows.push(row);
+    track("settings", x.name, i, () => i.value.trim());
+  }
+  for (const f of flags) if (!known.has("--" + f)) {
+    const row = el("label", "feat"); const box = el("input"); box.type = "checkbox"; box.checked = true;
+    row.append(box, el("code", null, "--" + f)); rows.push(row);
+    track("flags", f, box, () => box.checked);
+  }
+  $("run-features").replaceChildren(...rows);
+  const opts = L.options || {};
+  $("run-db").replaceChildren(...[["Character", env.HARNESS_CHARACTER?.value || "none (persona settings)"],
+                                  ["Database", opts.db || "n/a"], ["Seed", opts.seed || "n/a"]]
+    .flatMap(([k, v]) => [el("dt", null, k), el("dd", null, v)]));
+  $("run-db").title = L.script;
+  dirty();
+
+  const current = env.HARNESS_CHARACTER?.value;
+  if (current && !$("reset-char").dataset.touched) $("reset-char").value = current;
+  if (!$("reset-seed").dataset.touched) $("reset-seed").value = String((Number(opts.seed) || 0) + 1);
+  $("reset-btn").textContent = r ? "Reset…" : "Start fresh…";
+  resetWhat();
+}
+const changes = () => controls.filter((x) => x.read() !== x.at && x.read() !== undefined);
+function dirty() { $("run-save").disabled = changes().length === 0; }
+async function save() {
+  const body = { settings: {}, flags: {} };
+  for (const x of changes()) body[x.kind][x.key] = x.read();
+  await post("run/save", body);
+}
+$("run-save").onclick = () => busy($("run-save"), async () => {
+  await save(); await loadRun();
+  notice(run.pid ? "Saved. Restart for the bot to use it." : "Saved.");
+});
+$("run-toggle").onclick = () => busy($("run-toggle"), async () => {
+  const restart = Boolean(run.pid);
+  if (changes().length) await save();
+  const out = await post("run/start", { restart }, restart ? "Restarting…" : "Starting…");
+  await loadRun(); notice(`${restart ? "Restarted" : "Started"}: ${out.started}, pid ${out.pid}.`);
+});
+$("run-stop").onclick = () => { if (confirm("Stop the bot? She stays where she is and resumes on the next start."))
+  busy($("run-stop"), async () => { await post("run/stop", {}, "Stopping…"); await loadRun(); notice("Stopped."); }); };
+
+// Reset: what it does is the confirmation's text, not the page's.
+function drawResetChars() {
+  const sel = $("reset-char"), keep = sel.value;
+  sel.replaceChildren(...list.characters.map((ch) => { const o = el("option", null, ch.name); o.value = ch.slug; return o; }));
+  if (keep) sel.value = keep;
+}
+function resetWhat() {
+  if (!run) return;
+  const opts = run.launcher.options || {};
+  const current = (run.launcher.settings || []).find((x) => x.name === "HARNESS_CHARACTER")?.value;
+  const same = $("reset-char").value === current;
+  $("reset-keep").disabled = !same || !run.run;
+  if ($("reset-keep").disabled) $("reset-keep").checked = false;
+  const name = list.characters.find((x) => x.slug === $("reset-char").value)?.name || $("reset-char").value;
+  const db = opts.db?.split("/").pop() || "the database";
+  return (run.pid ? "Stops the bot, then " : "") + (run.run ? `moves ${db} and its logs to archive/pre-reset-<now>`
+    + ($("reset-keep").checked ? ", keeping her persona, his profile and his interests, " : ", ") : "")
+    + `starts ${name} at day 1 with seed ${$("reset-seed").value}.`;
+}
+$("reset-char").onchange = () => { $("reset-char").dataset.touched = "1"; resetWhat(); };
+$("reset-seed").oninput = () => { $("reset-seed").dataset.touched = "1"; resetWhat(); };
+$("reset-keep").onchange = resetWhat;
+$("reset-btn").onclick = () => {
+  const what = resetWhat();
+  if (!confirm(what + (changes().length ? "\n\nYour unsaved Next start changes are saved first." : ""))) return;
+  busy($("reset-btn"), async () => {
+    if (changes().length) await save();
+    const out = await post("run/reset", { character: $("reset-char").value, seed: Number($("reset-seed").value),
+                                          keep_onboarding: $("reset-keep").checked }, "Resetting…");
+    delete $("reset-char").dataset.touched; delete $("reset-seed").dataset.touched;
+    await refresh(); await loadRun();
+    notice(`Reset. ${out.archive ? "The old run is in " + out.archive + ". " : ""}Started: pid ${out.pid}.`);
+  });
+};
+
+// ---------------------------------------------------------------- start
+try {
+  await loadList();
+  const wanted = new URLSearchParams(location.search).get("c");
+  const slug = list.characters.some((x) => x.slug === wanted) ? wanted : list.active || list.characters[0]?.slug;
+  if (slug) await loadCharacter(slug);
+  drawList(c?.slug ?? "+"); drawCharacter(); drawAssets(); drawResetChars();
+  if (!c) { $("char-detail").hidden = true; $("new-char").hidden = false; }
+  await loadRun();
+} catch (e) { notice(String(e.message || e), "error"); }
+document.body.dataset.ready = "1";
+</script>
+<script type="module">
+// Commands: each button sends one owner command through the bot's web
+// channel; its answer comes back as a note on /api/chat/state.
 const $ = (id) => document.getElementById(id);
 let seq = null, sent = [];
 function answer(text, label) {
@@ -109,7 +789,7 @@ async function poll() {
     if (seq === null) seq = Math.max(0, ...s.notes.map((n) => n.seq));
     for (const n of s.notes) if (n.seq > seq) { seq = n.seq; answer(n.text, sent.shift() || "note"); }
   } catch (e) { $("status").dataset.state = "stale"; $("status").textContent = "the bot is not running"; }
-  setTimeout(poll, 1000);
+  setTimeout(poll, $("pane-commands").hidden ? 5000 : 1000);
 }
 poll();
 </script>

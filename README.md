@@ -153,6 +153,44 @@ exact prompt of one call.
 `python -m observability` serves the same data as the run viewer shown
 above.
 
+## Running your own character
+
+A character is a folder under `~/.hermes/characters/<slug>/` (or
+`HARNESS_CHARACTERS_DIR`): her card, her face vocabulary, her sprite sets and
+her backgrounds. It outlives any run, so a reset never touches her. Make and run
+one from the setup page, `python -m observability` then `http://127.0.0.1:8788/setup`:
+
+1. **Character → New character.** Give her a name and a persona: a character
+   card (`.json` or `.png`, SillyTavern format), a description written in the
+   box, or a persona `.md` on disk. Only the description and personality reach
+   the prompt; the page lists which card fields are used and which are dropped,
+   and why. Edit card, Import card and Export work on an existing character.
+2. **Assets.** Link a sprite set (a folder with a `manifest.json`, linked, not
+   copied). A set with an outfit and a pose is one she can change into with
+   `[outfit:name]` / `[pose:name]`. Add scenes she can move to with
+   `[bg:name]`, and page backdrops. Clicking a scene makes it the one she starts in.
+3. **Run.** The tab edits the launcher (`~/.hermes/scripts/live_telegram.sh`,
+   or the file `HARNESS_LAUNCHER` names): who he is, the features, the
+   thinking effort. **Reset** picks the character and the seed, archives the
+   old database and logs to `archive/pre-reset-<stamp>/` next to it, and
+   starts her at day 1. Start, Restart and Stop control the bot. It runs as a
+   transient `systemd --user` unit when one is available, so it outlives the
+   page's server.
+
+The launcher is a bash script whose settings are lines of the form
+`export NAME="${NAME:-value}"`, ending in
+`exec .venv/bin/python -m experiments.live_companion --channel telegram --db <path> --seed <n> [flags]`.
+The page rewrites only those lines and keeps the previous file as `<name>.bak`.
+The same record is scriptable:
+
+```bash
+python -m harness.character init mia --card mia.png --sprites ~/art/mia-v1
+python -m harness.character list
+```
+
+A character, persona or wardrobe change takes effect at the next start: her
+stable prompt prefix stays byte-identical for the life of a run.
+
 ## Reproducing
 
 Commands run inside the project virtualenv (`.venv/bin/python`).
