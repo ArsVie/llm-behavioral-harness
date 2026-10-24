@@ -3,18 +3,25 @@
 - ``/debug`` (also ``/``): the observability dashboard, read-only JSON +
   Server-Sent Events.
 - ``/chat``: the live conversation with her sprite and a call button.
-- ``/setup``: the owner commands (/status, /tz, /mute, ...) as a page.
+- ``/setup``: her character record (card, sprite rows, backgrounds), the run
+  (what the next start uses, start, stop, reset) and the owner commands
+  (/status, /tz, /mute, ...).
 
 Standard library only. Every read goes through ``observability.reader`` or
 ``observability.chat``, which open the database read-only; the run id in a
 request is matched against the discovered run list, so no path from the URL
-reaches the filesystem. The only writes are the chat's and the setup page's,
-and the server does not make them: it forwards them to the bot's web channel
+reaches the filesystem. Chat writes are forwarded to the bot's web channel
 (``harness.channels.web``), which hands them to the runtime like any message.
+Setup writes go to the character record (``harness.character``, every edit
+validated before it is kept) and to the launcher (``observability.run_setup``);
+they take JSON only and refuse another site's origin, so a page elsewhere in
+the browser cannot post to them.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import time
 import urllib.parse
@@ -72,6 +79,13 @@ _PAGES = {"/": "index.html", "/debug": "index.html",
 #: POST routes forwarded to the bot's web channel.
 _CHAT_WRITES = {"/api/chat/send": "/web/send", "/api/chat/command": "/web/command"}
 
+#: A setup write's body at most: an uploaded card or background, base64.
+SETUP_BODY_MAX = 48 * 1024 * 1024
+
+
+class SetupError(ValueError):
+    """A setup write the request itself got wrong (400)."""
+
 
 class AppState:
     """Configuration shared by every request handler."""
@@ -101,7 +115,7 @@ def _json_bytes(payload: Any) -> bytes:
 
 
 class Handler(BaseHTTPRequestHandler):
-    """JSON/SSE/static endpoints; POST only for the forwarded chat writes."""
+    """JSON/SSE/static endpoints; POST for the chat writes and the setup writes."""
 
     protocol_version = "HTTP/1.1"
     server_version = "harness-observability/1.0"
@@ -183,6 +197,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/setup/characters": self._characters,
                 "/api/setup/character": self._character,
                 "/api/setup/run": self._setup_run,
+                "/api/setup/card": self._card_export,
             }
             handler = routes.get(path)
             if handler is None:
@@ -197,6 +212,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path.rstrip("/")
+        if path.startswith("/api/setup/"):
+            self._setup_write(path)
+            return
         target = _CHAT_WRITES.get(path)
         if target is None:
             self._send_json({"error": "not found"}, status=404)
@@ -271,7 +289,7 @@ class Handler(BaseHTTPRequestHandler):
     def _characters(self, params: dict[str, str]) -> None:
         """Every registered character, and the ones whose record is broken."""
         found, errors = characters.list_characters()
-        active = characters.active_slug()
+        active = self._active_slug()
         self._send_json({
             "root": str(characters.characters_dir()),
             "active": active,
@@ -301,6 +319,7 @@ class Handler(BaseHTTPRequestHandler):
             card = load_card(found.persona)
             rendered = render_core(card)
             persona = {"file": found.persona.name, "core": rendered.core,
+                       "card": {key: getattr(card, key) for key in characters.CARD_EDITABLE},
                        "fields": [{"field": n.field_name, "chars": n.chars, "used": n.used,
                                    "reason": n.reason} for n in rendered.notes]}
         except CardError as exc:
@@ -308,7 +327,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({
             "slug": found.slug,
             "name": found.name,
-            "active": found.slug == characters.active_slug(),
+            "active": found.slug == self._active_slug(),
             "persona": persona,
             "faces": faces,
             "default_set": found.default_set,
@@ -323,6 +342,198 @@ class Handler(BaseHTTPRequestHandler):
                              "present": b.file.is_file()}
                             for b in found.backgrounds],
         })
+
+    @staticmethod
+    def _active_slug() -> str | None:
+        """The character the next start uses: the launcher's, else this app's env."""
+        return run_setup.launcher_value("HARNESS_CHARACTER") or characters.active_slug()
+
+    def _card_export(self, params: dict[str, str]) -> None:
+        """Her card as a download."""
+        try:
+            found = characters.load_character(params.get("slug", ""))
+        except characters.CharacterError as exc:
+            self._send_json({"error": str(exc)}, status=404)
+            return
+        body = found.persona.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", _CONTENT_TYPES.get(found.persona.suffix,
+                                                           "application/octet-stream"))
+        self.send_header("Content-Disposition",
+                         f'attachment; filename="{found.slug}{found.persona.suffix}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    # -- setup writes -----------------------------------------------------
+    def _same_origin(self) -> bool:
+        """No ``Origin``, or one naming this server: a browser on another site
+        always sends its own."""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        return urllib.parse.urlparse(origin).netloc == self.headers.get("Host", "")
+
+    def _setup_write(self, path: str) -> None:
+        routes: dict[str, Callable[[dict[str, Any]], Any]] = {
+            "/api/setup/character/create": self._create_character,
+            "/api/setup/character/card": self._edit_card,
+            "/api/setup/character/card/import": self._import_card,
+            "/api/setup/character/sprites": self._edit_sprites,
+            "/api/setup/character/backgrounds": self._edit_backgrounds,
+            "/api/setup/run/save": self._save_run,
+            "/api/setup/run/start": self._start_run,
+            "/api/setup/run/stop": self._stop_run,
+            "/api/setup/run/reset": self._reset_run,
+        }
+        handler = routes.get(path)
+        if handler is None:
+            self._send_json({"error": f"unknown endpoint {path}"}, status=404)
+            return
+        if not self._same_origin():
+            self._send_json({"error": "cross-origin write refused"}, status=403)
+            return
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            self._send_json({"error": "send JSON"}, status=415)
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > SETUP_BODY_MAX:
+            self._send_json({"error": "too large"}, status=413)
+            return
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise SetupError("the body is not a JSON object")
+            self._send_json(handler(body))
+        except (SetupError, ValueError, characters.CharacterError, CardError) as exc:
+            self._send_json({"error": str(exc)}, status=400)
+        except run_setup.RunControlError as exc:
+            self._send_json({"error": str(exc)}, status=409)
+        except OSError as exc:
+            self._send_json({"error": str(exc)}, status=500)
+
+    @staticmethod
+    def _upload(body: dict[str, Any], key: str) -> bytes | None:
+        raw = body.get(key)
+        if raw in (None, ""):
+            return None
+        try:
+            return base64.b64decode(str(raw), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise SetupError(f"{key} is not base64") from exc
+
+    @staticmethod
+    def _text(body: dict[str, Any], key: str) -> str:
+        value = body.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    def _create_character(self, body: dict[str, Any]) -> dict[str, Any]:
+        slug, mode = self._text(body, "slug"), self._text(body, "mode")
+        source = Path(self._text(body, "sprites")) if self._text(body, "sprites") else None
+        if mode == "card":
+            data = self._upload(body, "card")
+            if data is None:
+                raise SetupError("choose a card file")
+            found = characters.create_from_upload(slug, card_name=self._text(body, "card_name"),
+                                                  card_data=data, sprite_dir=source)
+        elif mode == "text":
+            found = characters.create_from_upload(slug, name=self._text(body, "name"),
+                                                  persona_text=self._text(body, "text"),
+                                                  sprite_dir=source)
+        elif mode == "file":
+            if not self._text(body, "file"):
+                raise SetupError("name the persona file")
+            found = characters.create_from_upload(slug, name=self._text(body, "name"),
+                                                  persona_file=Path(self._text(body, "file")),
+                                                  sprite_dir=source)
+        else:
+            raise SetupError(f"unknown persona source {mode!r}")
+        return {"slug": found.slug, "name": found.name}
+
+    def _edit_card(self, body: dict[str, Any]) -> dict[str, Any]:
+        fields = body.get("fields")
+        if not isinstance(fields, dict):
+            raise SetupError("fields: expected an object")
+        found = characters.edit_card(self._text(body, "slug"), fields)
+        return {"slug": found.slug, "name": found.name}
+
+    def _import_card(self, body: dict[str, Any]) -> dict[str, Any]:
+        import tempfile
+
+        data = self._upload(body, "card")
+        if data is None:
+            raise SetupError("choose a card file")
+        suffix = Path(self._text(body, "card_name") or "card.json").suffix.lower() or ".json"
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp) / f"card{suffix}"
+            card.write_bytes(data)
+            found = characters.replace_card(self._text(body, "slug"), card)
+        return {"slug": found.slug, "name": found.name}
+
+    def _edit_sprites(self, body: dict[str, Any]) -> dict[str, Any]:
+        slug, action, row = self._text(body, "slug"), self._text(body, "action"), self._text(body, "row")
+        if action == "default":
+            found = characters.set_default_set(slug, row)
+        elif action == "add":
+            if not self._text(body, "source"):
+                raise SetupError("name the sprite set's directory")
+            found = characters.add_sprite_set(
+                slug, Path(self._text(body, "source")), name=row or None,
+                outfit=self._text(body, "outfit") or None, pose=self._text(body, "pose") or None,
+                of=self._text(body, "of") or None)
+        elif action == "remove":
+            found = characters.remove_sprite_set(slug, row)
+        else:
+            raise SetupError(f"unknown action {action!r}")
+        return {"slug": found.slug, "default_set": found.default_set,
+                "sprite_sets": [s.name for s in found.sprite_sets]}
+
+    def _edit_backgrounds(self, body: dict[str, Any]) -> dict[str, Any]:
+        slug, action = self._text(body, "slug"), self._text(body, "action")
+        kind, name = self._text(body, "kind"), self._text(body, "name")
+        if action == "default":
+            found = characters.set_default_background(slug, kind, name or None)
+        elif action == "add":
+            data = self._upload(body, "image")
+            if data is None:
+                raise SetupError("choose an image")
+            found = characters.add_background(slug, kind, name, data,
+                                              Path(self._text(body, "file_name")).suffix)
+        elif action == "remove":
+            found = characters.remove_background(slug, name)
+        else:
+            raise SetupError(f"unknown action {action!r}")
+        return {"slug": found.slug, "default_backgrounds": dict(found.default_backgrounds),
+                "backgrounds": [b.name for b in found.backgrounds]}
+
+    def _save_run(self, body: dict[str, Any]) -> dict[str, Any]:
+        def mapping(key: str) -> dict[str, Any]:
+            value = body.get(key) or {}
+            if not isinstance(value, dict):
+                raise SetupError(f"{key}: expected an object")
+            return value
+
+        flags = {k: bool(v) for k, v in mapping("flags").items()}
+        return run_setup.save_launcher(settings={k: str(v) for k, v in mapping("settings").items()},
+                                       flags=flags,
+                                       options={k: str(v) for k, v in mapping("options").items()})
+
+    def _start_run(self, body: dict[str, Any]) -> dict[str, Any]:
+        stopped = run_setup.stop_run(self.state.root) if body.get("restart") else {}
+        return {**stopped, **run_setup.start_run(self.state.root)}
+
+    def _stop_run(self, body: dict[str, Any]) -> dict[str, Any]:
+        _ = body
+        return run_setup.stop_run(self.state.root)
+
+    def _reset_run(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            seed = int(body.get("seed"))
+        except (TypeError, ValueError) as exc:
+            raise SetupError("seed: expected a whole number") from exc
+        return run_setup.reset_run(self.state.root, character=self._text(body, "character"),
+                                   seed=seed, keep_onboarding=bool(body.get("keep_onboarding")))
 
     def _setup_run(self, params: dict[str, str]) -> None:
         """The live launcher and its run."""
