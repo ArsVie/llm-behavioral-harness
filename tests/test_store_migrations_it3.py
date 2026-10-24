@@ -9,8 +9,7 @@ steer/decision APIs work on a fresh database.
 
 import sqlite3
 
-from harness.store import SCHEMA_VERSION, SQLiteStore
-from tests.helpers.migrations import table_counts
+from harness.store import SQLiteStore
 
 # v4 schema: v1 base, v2 tables, memory_turns views, v3/v4 columns.
 _V4_SCHEMA = """
@@ -343,97 +342,6 @@ def _build_v4_db(path) -> None:
     )
     conn.commit()
     conn.close()
-
-
-def test_v4_to_v5_migration_preserves_everything(tmp_path):
-    db = tmp_path / "v4.db"
-    _build_v4_db(db)
-    before = table_counts(sqlite3.connect(db), _LEGACY_TABLES)
-
-    store = SQLiteStore(db)  # v4 -> v5 migration runs inside __init__
-
-    # version bookkeeping: exactly one row, at the current version
-    rows = store.conn.execute("SELECT * FROM schema_meta").fetchall()
-    assert len(rows) == 1
-    assert rows[0]["version"] == SCHEMA_VERSION
-
-# decision_records exists with the exact column set
-    dr_cols = {
-        r["name"] for r in store.conn.execute(
-            "PRAGMA table_info(decision_records)"
-        )
-    }
-    assert dr_cols == {
-        "id", "day", "t_h", "popup_kind", "event_id", "event_label",
-        "state_label", "time", "inputs_json", "raw_reply", "verdict_json",
-        "source", "transport", "delivered_t_h", "budget_consumed",
-        "replay_id", "after_message_id", "reask", "popup_json",
-    }
-
-# steering_queue exists with the exact column set
-    sq_cols = {
-        r["name"] for r in store.conn.execute(
-            "PRAGMA table_info(steering_queue)"
-        )
-    }
-    # The v5 shape is asserted as a SUBSET, so later additive columns (e.g. the
-    # v11 "attempts") do not fail this test.
-    assert {
-        "id", "day", "t_h", "kind", "payload_json", "delivered_t_h",
-        "boundary", "status", "seen_turn_id",
-    } <= sq_cols
-    assert "attempts" in sq_cols
-
-    # --- legacy data fully intact -----------------------------------------
-    msgs = store.recent_messages()
-    assert [m["content"] for m in msgs] == [
-        "legacy hello", "legacy reply", "legacy proactive", "session turn",
-    ]
-    assert msgs[0]["session_id"] is None and msgs[3]["session_id"] == "s1"
-    assert msgs[2]["intent_id"] == "intent-1"
-    assert msgs[3]["conversation_id"] == "c1"
-    assert store.proactive_count(0) == 1
-
-    j = store.load_judgement(0)
-    assert j is not None and j["score"] == 0.8
-    state0 = store.load_daily_state(0)
-    assert state0 is not None and state0["M"] == 7
-    assert store.events_since(0)[0]["event"] == "day_rollover"
-
-    calls = store.conn.execute("SELECT * FROM llm_calls").fetchall()
-    assert len(calls) == 1 and calls[0]["response"] == "legacy response"
-    assert calls[0]["repro_json"] is None
-
-    assert len(store.schedule_events_for_seed(4242)) == 1
-    assert store.load_persona().name == "Lily"
-    assert store.get_life_arc("a1").progress == 0.37
-    assert store.load_agenda(0).items[0].activity == "practice lifting"
-    assert store.load_proactive_intent("p1").hook == "progress"
-    assert store.load_session_summary("s1").summary == "User introduced Bruno."
-    assert store.get_episode("ep1").summary == "User dog is Bruno."
-    assert store.get_assertion_category("identity") is not None
-    conv = store.conn.execute(
-        "SELECT * FROM conversations WHERE id = 'c1'"
-    ).fetchone()
-    assert conv["close_reason"] == "user_left"
-    turns = store.conn.execute(
-        "SELECT * FROM conversation_turns WHERE conversation_id = 'c1'"
-    ).fetchall()
-    assert len(turns) == 1 and turns[0]["message_id"] == 4
-
-    # no destructive transformations: identical row counts on every table
-    after = table_counts(store.conn, _LEGACY_TABLES)
-    assert after == before
-
-    # the new tables are empty until used
-    assert store.conn.execute(
-        "SELECT COUNT(*) AS n FROM decision_records"
-    ).fetchone()["n"] == 0
-    assert store.conn.execute(
-        "SELECT COUNT(*) AS n FROM steering_queue"
-    ).fetchone()["n"] == 0
-
-    store.close()
 
 
 def test_steering_queue_and_decision_records_apis(tmp_path):

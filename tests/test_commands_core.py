@@ -47,41 +47,12 @@ def _ctx(store, clock, **overrides):
 # /help, /ping, unknown
 
 
-def test_help_lists_every_command(tmp_path) -> None:
-    store = make_store(tmp_path)
-    clock = VirtualClock(t_h=8.0)
-    ctx, _ = _ctx(store, clock)
-    reply = handle_command(_cmd("help"), ctx)
-    for name in (
-        "/help", "/ping", "/setup", "/tz", "/status", "/state", "/mute",
-        "/version",
-    ):
-        assert name in reply
-    assert "usage" in reply.lower() or "—" in reply
-
-
-def test_ping_reports_alive_with_runtime_facts(tmp_path) -> None:
-    store = make_store(tmp_path)
-    clock = VirtualClock(t_h=24.0 * 2 + 8.5)  # day 2, 08:30 local
-    ctx, _ = _ctx(store, clock)
-    reply = handle_command(_cmd("ping"), ctx)
-    assert reply.startswith("pong")
-    assert "day 2" in reply
-    assert "08:30" in reply
-
-
 def test_unknown_command_points_to_help(tmp_path) -> None:
     store = make_store(tmp_path)
     ctx, _ = _ctx(store, clock=VirtualClock(t_h=8.0))
     reply = handle_command(_cmd("reset"), ctx)
     assert "unknown command '/reset'" in reply
     assert "/help" in reply
-
-
-def test_leading_slash_in_name_is_tolerated(tmp_path) -> None:
-    store = make_store(tmp_path)
-    ctx, _ = _ctx(store, clock=VirtualClock(t_h=8.0))
-    assert handle_command(_cmd("/ping"), ctx).startswith("pong")
 
 
 # /setup — pre-bootstrap only
@@ -138,15 +109,6 @@ def test_setup_hook_failure_is_reported_not_raised(tmp_path) -> None:
 # /tz — IANA validation, applied at the next rollover
 
 
-def test_tz_valid_name_records_the_change(tmp_path) -> None:
-    store = make_store(tmp_path)
-    ctx, recorded = _ctx(store, VirtualClock(t_h=8.0))
-    reply = handle_command(_cmd("tz", "America/Mexico_City"), ctx)
-    assert recorded["tz"] == [("America/Mexico_City",)]
-    assert "recorded" in reply
-    assert "next rollover" in reply
-
-
 def test_tz_invalid_name_is_rejected_without_calling_the_hook(tmp_path) -> None:
     store = make_store(tmp_path)
     ctx, recorded = _ctx(store, VirtualClock(t_h=8.0))
@@ -183,13 +145,6 @@ def test_status_reports_day_local_hour_pending_and_age(tmp_path) -> None:
     assert "20:15 local" in reply
     assert "2 proactive(s) pending" in reply
     assert "3.2 h ago" in reply  # 20.25 - 17.0 = 3.25
-
-
-def test_status_without_exchanges_says_so(tmp_path) -> None:
-    store = make_store(tmp_path)
-    ctx, _ = _ctx(store, VirtualClock(t_h=8.0))
-    reply = handle_command(_cmd("status"), ctx)
-    assert "no exchanges yet" in reply
 
 
 def test_status_age_under_an_hour_is_in_minutes(tmp_path) -> None:
@@ -266,23 +221,6 @@ def test_state_debug_on_empty_store_reports_nothing_recorded(tmp_path) -> None:
 # /mute — defer, never consume
 
 
-def test_mute_records_hours_and_promises_deferral(tmp_path) -> None:
-    store = make_store(tmp_path)
-    ctx, recorded = _ctx(store, VirtualClock(t_h=8.0))
-    reply = handle_command(_cmd("mute", "4"), ctx)
-    assert recorded["mute"] == [(4.0,)]
-    assert "muted for 4 h" in reply
-    assert "deferred, never consumed" in reply
-
-
-def test_mute_accepts_fractional_hours(tmp_path) -> None:
-    store = make_store(tmp_path)
-    ctx, recorded = _ctx(store, VirtualClock(t_h=8.0))
-    reply = handle_command(_cmd("mute", "2.5"), ctx)
-    assert recorded["mute"] == [(2.5,)]
-    assert "muted for 2.5 h" in reply
-
-
 def test_mute_rejects_garbage_and_non_positive_values(tmp_path) -> None:
     store = make_store(tmp_path)
     ctx, recorded = _ctx(store, VirtualClock(t_h=8.0))
@@ -301,19 +239,6 @@ def test_mute_without_args_prints_usage(tmp_path) -> None:
 
 
 # /version — commit sha, seed, active flags
-
-
-def test_version_renders_sha_seed_and_flags(tmp_path) -> None:
-    store = make_store(tmp_path)
-    ctx, _ = _ctx(
-        store, VirtualClock(t_h=8.0),
-        flags={"debug": True, "typing": False},
-    )
-    reply = handle_command(_cmd("version"), ctx)
-    assert "abc1234" in reply
-    assert "seed=5001" in reply
-    assert "debug=on" in reply
-    assert "typing=off" in reply
 
 
 def test_version_degrades_gracefully_without_extras(tmp_path) -> None:

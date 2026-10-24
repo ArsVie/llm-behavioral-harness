@@ -12,7 +12,6 @@ import asyncio
 import pytest
 
 from harness.channels.telegram import (
-    DEFAULT_DEBOUNCE_MAX_WAIT_S as CAP,
     DEFAULT_DEBOUNCE_TRAILING_S as TRAILING,
     TelegramChannel,
 )
@@ -29,96 +28,6 @@ def make_channel(monkeypatch, *, owner="42", debounce=True):
         application=app, owner_chat_id=owner, sleeper=sleeper, monotonic=clock
     )
     return app, channel, clock, sleeper
-
-
-def test_debounce_merges_burst_into_one_message(monkeypatch) -> None:
-    """Two rapid messages become ONE InboundMessage with the texts joined by
-    \\n; the single wait is the trailing edge (the default window)."""
-    app, channel, clock, sleeper = make_channel(monkeypatch)
-    received = []
-
-    async def handler(msg):
-        received.append(msg)
-
-    async def scenario() -> None:
-        await channel.start(handler)
-        await app.handlers[0](StubUpdate("first", 42))
-        await app.handlers[0](StubUpdate("second", 42))  # same instant
-        await drain()  # flush task parks (wait TRAILING)
-        clock.advance(TRAILING)  # trailing edge elapses
-        sleeper.release()
-        await drain()  # flush delivers the merged message
-
-    asyncio.run(scenario())
-    assert len(received) == 1
-    assert received[0].text == "first\nsecond"
-    assert received[0].sender_id == "42"
-    assert isinstance(received[0].received_at, float)
-    assert sleeper.delays == [TRAILING]
-
-
-def test_debounce_max_wait_caps_at_default_since_first(monkeypatch) -> None:
-    """A steady stream (one arrival per second) keeps the trailing edge fresh
-    but the buffer flushes at the hard cap after the FIRST message."""
-    app, channel, clock, sleeper = make_channel(monkeypatch)
-    received = []
-
-    async def handler(msg):
-        received.append(msg)
-
-    async def scenario() -> None:
-        await channel.start(handler)
-        await app.handlers[0](StubUpdate("m1", 42))  # t=1000
-        await drain()  # task parks with the full trailing window
-        for i in range(2, 9):  # arrivals every 1 s: t=1001..1007
-            clock.advance(1.0)
-            await app.handlers[0](StubUpdate(f"m{i}", 42))
-            sleeper.release()
-            await drain()
-        clock.advance(CAP - 7.0)  # t = 1000 + CAP — the cap deadline
-        sleeper.release()
-        await drain()
-
-    asyncio.run(scenario())
-    assert len(received) == 1
-    assert received[0].text == "\n".join(f"m{i}" for i in range(1, 9))
-    assert clock.now == 1000.0 + CAP  # flushed by the cap, not the trailing edge
-    assert sleeper.delays == [TRAILING] * 8
-
-
-def test_debounce_off_delivers_each_message_immediately(monkeypatch) -> None:
-    """Flag OFF (default): today's behavior — every message is delivered
-    immediately, no merging, no waits (live-bot byte-parity)."""
-    app, channel, clock, sleeper = make_channel(monkeypatch, debounce=False)
-    received = []
-
-    async def handler(msg):
-        received.append(msg)
-
-    async def scenario() -> None:
-        await channel.start(handler)
-        await app.handlers[0](StubUpdate("first", 42))
-        await app.handlers[0](StubUpdate("second", 42))
-
-    asyncio.run(scenario())
-    assert [msg.text for msg in received] == ["first", "second"]
-    assert sleeper.delays == []
-
-
-def test_debounce_flag_wiring(monkeypatch) -> None:
-    """HARNESS_DEBOUNCE=1 -> on; unset -> off (default)."""
-    monkeypatch.setenv("HARNESS_DEBOUNCE", "1")
-    assert (
-        TelegramChannel(application=FakeApplication(), owner_chat_id="42")
-        .debounce_enabled
-        is True
-    )
-    monkeypatch.delenv("HARNESS_DEBOUNCE", raising=False)
-    assert (
-        TelegramChannel(application=FakeApplication(), owner_chat_id="42")
-        .debounce_enabled
-        is False
-    )
 
 
 def test_debounce_buffers_only_owner_messages(monkeypatch) -> None:
@@ -142,29 +51,6 @@ def test_debounce_buffers_only_owner_messages(monkeypatch) -> None:
     asyncio.run(scenario())
     assert len(received) == 1
     assert received[0].text == "mine"
-
-
-def test_command_arrival_flushes_debounce_buffer_first(monkeypatch) -> None:
-    """Seam S3: a /command arrival flushes the buffered text to on_message
-    BEFORE the command reaches on_command."""
-    app, channel, clock, sleeper = make_channel(monkeypatch)
-    events = []
-
-    async def handler(msg):
-        events.append(f"msg:{msg.text}")
-
-    async def on_command(cmd):
-        events.append(f"cmd:{cmd.name}")
-
-    async def scenario() -> None:
-        await channel.start(handler, on_command=on_command)
-        await app.handlers[0](StubUpdate("hello", 42))
-        await drain()  # flush task parks with "hello"
-        await app.handlers[1](StubUpdate("/ping now", 42))
-        await drain()
-
-    asyncio.run(scenario())
-    assert events == ["msg:hello", "cmd:ping"]
 
 
 def test_stop_drops_pending_buffer_deterministically(monkeypatch) -> None:

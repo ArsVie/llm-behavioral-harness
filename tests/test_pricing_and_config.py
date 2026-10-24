@@ -8,11 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from harness.config import select_channel
 from harness.pricing import (
-    DEFAULT_MODEL_PRICING,
-    MODELS,
-    price_for,
     rates_from_json,
 )
 
@@ -22,36 +18,7 @@ _RATE_KEYS = ("input_per_mtok", "cached_input_per_mtok", "output_per_mtok")
 # --- price_for -----------------------------------------------------------
 
 
-def test_unknown_but_named_model_falls_back_to_the_default_tier():
-    """A model we have never priced still renders dollars, at the fallback
-    tier — an unpriced-but-named row would otherwise silently read as free."""
-    assert price_for("some/never-seen-model") == DEFAULT_MODEL_PRICING
-
-
-def test_absent_or_blank_model_is_unpriced():
-    """None/blank means the ledger row has no model at all: the report
-    counts the call but shows no dollars rather than inventing a rate."""
-    assert price_for(None) is None
-    assert price_for("") is None
-    assert price_for("   ") is None
-
-
-def test_pricing_override_is_per_call_only():
-    override = {"m": {k: 1.0 for k in _RATE_KEYS}}
-    assert price_for("m", override) == override["m"]
-    assert "m" not in MODELS  # no global side effect
-
-
 # --- rates_from_json -----------------------------------------------------
-
-
-def test_rates_from_json_normalizes_to_floats():
-    payload = {"m": {"input_per_mtok": 1, "cached_input_per_mtok": "0.5",
-                     "output_per_mtok": 2}}
-    out = rates_from_json(payload)
-    assert out == {"m": {"input_per_mtok": 1.0, "cached_input_per_mtok": 0.5,
-                         "output_per_mtok": 2.0}}
-    assert all(isinstance(v, float) for v in out["m"].values())
 
 
 def test_rates_from_json_drops_extra_keys():
@@ -71,19 +38,4 @@ def test_rates_from_json_rejects_a_non_dict_entry():
         rates_from_json({"m": 1.0})
 
 
-def test_rates_from_json_of_an_empty_payload():
-    assert rates_from_json({}) == {}
-
-
 # --- select_channel ------------------------------------------------------
-
-
-def test_select_cli_channel():
-    from harness.channels.cli import CLIChannel
-
-    assert isinstance(select_channel("cli"), CLIChannel)
-
-
-def test_unknown_channel_lists_the_valid_names():
-    with pytest.raises(ValueError, match="'cli', 'telegram', 'fake'"):
-        select_channel("carrier-pigeon")

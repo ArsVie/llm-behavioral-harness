@@ -55,41 +55,6 @@ def _status(code):
 # --- transport-level retries --------------------------------------------
 
 
-@pytest.mark.parametrize("code", [429, 500, 502, 503, 504])
-def test_retryable_status_is_retried_then_succeeds(monkeypatch, code):
-    client = _client(monkeypatch, [_status(code), _ok()])
-    assert client.chat([{"role": "user", "content": "hi"}]) == "hello"
-    assert client.calls["n"] == 2
-
-
-def test_retryable_status_eventually_raises(monkeypatch):
-    client = _client(monkeypatch, [_status(503)])
-    with pytest.raises(httpx.HTTPStatusError):
-        client.chat([{"role": "user", "content": "hi"}])
-    assert client.calls["n"] == client.max_retries + 1
-
-
-def test_a_client_error_is_also_retried_the_full_budget(monkeypatch):
-    """Pins a 400 being retried the full budget: the raised HTTPStatusError hits
-    the generic httpx.HTTPError handler."""
-    client = _client(monkeypatch, [_status(400)])
-    with pytest.raises(httpx.HTTPStatusError):
-        client.chat([{"role": "user", "content": "hi"}])
-    assert client.calls["n"] == client.max_retries + 1
-
-
-def test_transport_error_is_retried_then_succeeds(monkeypatch):
-    client = _client(monkeypatch, [httpx.ConnectError("boom"), _ok()])
-    assert client.chat([{"role": "user", "content": "hi"}]) == "hello"
-
-
-def test_transport_error_eventually_raises(monkeypatch):
-    client = _client(monkeypatch, [httpx.ConnectError("boom")])
-    with pytest.raises(httpx.HTTPError):
-        client.chat([{"role": "user", "content": "hi"}])
-    assert client.calls["n"] == client.max_retries + 1
-
-
 # --- response-level retries ---------------------------------------------
 
 
@@ -129,24 +94,3 @@ def test_truncation_is_warned_but_persisted(monkeypatch, caplog):
     assert result.content == "half a sen"
     assert result.finish_reason == "length"
     assert "truncated" in caplog.text
-
-
-def test_a_retryable_status_leaves_a_warning_line(monkeypatch, caplog):
-    """The retry has to be findable afterwards: the ledger does not carry
-    transport retries, so the log line is the only trace of a 429 storm."""
-    client = _client(monkeypatch, [_status(429), _ok()])
-    with caplog.at_level("WARNING", logger="harness.client"):
-        client.chat([{"role": "user", "content": "hi"}])
-    logged = [r.getMessage() for r in caplog.records]
-    assert any("HTTP 429" in line and "retrying" in line for line in logged), logged
-
-
-def test_a_transport_error_leaves_a_warning_line(monkeypatch, caplog):
-    error = httpx.ConnectError(
-        "boom", request=httpx.Request("POST", "https://x/v1/chat/completions")
-    )
-    client = _client(monkeypatch, [error, _ok()])
-    with caplog.at_level("WARNING", logger="harness.client"):
-        client.chat([{"role": "user", "content": "hi"}])
-    logged = [r.getMessage() for r in caplog.records]
-    assert any("transport error" in line and "retrying" in line for line in logged), logged

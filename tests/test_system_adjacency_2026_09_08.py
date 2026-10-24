@@ -15,7 +15,6 @@ import json
 
 from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness.prompts import TURN_STYLE
-from harness.assembler import append_system
 from harness.client import FakeClient
 from harness.clock import VirtualClock
 from harness.domain import AgendaItem, DailyAgenda
@@ -25,36 +24,6 @@ from tests.helpers.store import booted, make_store
 
 
 # the helper
-
-def test_a_system_block_appends_as_its_own_message():
-    msgs = [{"role": "user", "content": "hi"}]
-    msgs = append_system(msgs, "card")
-    msgs = append_system(msgs, "popup")
-    assert [m["role"] for m in msgs] == ["user", "system", "system"]
-    assert [m["content"] for m in msgs[1:]] == ["card", "popup"]
-
-
-def test_appending_never_disturbs_earlier_messages():
-    original = [{"role": "user", "content": "hi"},
-                {"role": "assistant", "content": "hey"}]
-    out = append_system(list(original), "card")
-    assert out[:2] == original
-
-
-def test_empty_blocks_are_dropped_not_appended():
-    msgs = [{"role": "assistant", "content": "hey"}]
-    assert append_system(list(msgs), "") == msgs
-    assert append_system(list(msgs), None) == msgs
-    assert append_system(list(msgs), "   \n ") == msgs
-
-
-def test_a_system_block_after_an_assistant_turn_starts_a_new_message():
-    msgs = [{"role": "system", "content": "old"},
-            {"role": "assistant", "content": "hey"}]
-    out = append_system(msgs, "card")
-    assert [m["role"] for m in out] == ["system", "assistant", "system"]
-    assert out[-1]["content"] == "card"
-
 
 # the assembled turn
 

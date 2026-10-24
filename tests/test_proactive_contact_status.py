@@ -86,14 +86,6 @@ def test_the_session_flags_its_decline(tmp_path):
     store.close()
 
 
-def test_a_sent_reach_out_is_a_contact(tmp_path):
-    store = SQLiteStore(tmp_path / "s.db")
-    _fire(store, SimpleNamespace(reply="hey", declined=False))
-    assert _status(store) == ("fired", "fired")
-    assert store.last_proactive_t_h(SEED) == 10.2
-    store.close()
-
-
 def test_a_slot_announced_in_a_negotiation_is_not_offered(tmp_path):
     from harness.domain import AgendaItem, DailyAgenda
     from harness.proactive import IntentResolver

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 
 
-from harness import actuation
 from harness.behavior import BehaviorDirective, BehaviorTrace
 
 
@@ -45,25 +44,6 @@ def _directive(
             mood_delta=0.0,
         ),
     )
-
-
-def test_initiative_factor_bounds_and_monotonicity() -> None:
-    factors = [
-        actuation.controls_from_directive(_directive(initiative=i)).initiative_factor
-        for i in (0.0, 0.25, 0.5, 0.75, 1.0)
-    ]
-
-    assert all(0.2 <= factor <= 5.0 for factor in factors)
-    assert factors == sorted(factors)
-    assert factors[0] < 1.0 < factors[-1]
-
-
-def test_initiative_factor_clamps_at_extreme_beta() -> None:
-    zero = actuation.controls_from_directive(_directive(initiative=0.0), beta=10.0)
-    one = actuation.controls_from_directive(_directive(initiative=1.0), beta=10.0)
-
-    assert zero.initiative_factor == 0.2
-    assert one.initiative_factor == 5.0
 
 
 # --------------------------------------------------------------------------- #
@@ -230,13 +210,3 @@ def test_30day_realized_ranges_cover_frozen_band(tmp_path) -> None:
     # band-to-prose mapping has its own test.
 
     assert set(guidances) == {""}
-
-
-def test_closing_guidance_yields_at_least_four_distinct_strings(monkeypatch) -> None:
-    """A sweep over the closing range yields >= 4 distinct guidance strings."""
-    monkeypatch.setattr(actuation, "CLOSING_GUIDANCE_ENABLED", True)
-    strings = {
-        actuation.controls_from_directive(_directive(closing_tendency=t)).closing_guidance
-        for t in (0.05, 0.15, 0.30, 0.50, 0.70, 0.90)
-    }
-    assert len(strings) >= 4

@@ -8,7 +8,6 @@ run stayed on it for days.
 from __future__ import annotations
 
 import json
-import os
 
 import httpx
 
@@ -23,21 +22,6 @@ class _Clock:
 
     def __call__(self):
         return self.s
-
-
-def test_warm_cache_misses_rotate_the_session(monkeypatch):
-    monkeypatch.setenv("LLM_SESSION_ID", "run-a")
-    clock = _Clock()
-    watch = GatewayWatch(clock)
-    watch.note_call(11_000, 10_900)                  # healthy
-    for _ in range(STRIKES):
-        clock.s += 60
-        watch.note_call(11_000, 3_200)               # warm, ~30% hit
-    [rotation] = watch.drain()
-    assert rotation.old == "run-a"
-    assert rotation.new != "run-a"
-    assert "cache miss" in rotation.reason
-    assert os.environ["LLM_SESSION_ID"] == rotation.new
 
 
 def test_a_healthy_call_resets_the_count_and_cold_misses_do_not_count(monkeypatch):

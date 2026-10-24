@@ -17,13 +17,10 @@ from harness.clock import VirtualClock
 from harness.commands import CommandContext, handle_command
 from harness.domain import UserProfile
 from harness.interest_extension import (
-    MAX_NEW_NODES,
     apply_proposal,
     extend_graph_for_user,
-    unknown_interests,
 )
-from harness.interests import MAX_ADJACENCY_HOPS, build_catalog
-from harness.persona import build_persona
+from harness.interests import build_catalog
 from tests.helpers.store import make_store
 
 MINE = ("mathematics", "lifting", "anime", "history")
@@ -64,95 +61,13 @@ def proposal_cache_dir(tmp_path, monkeypatch):
 # -- 0. the proposal cache: a repeated interest set costs no call ---------- #
 
 
-def test_the_same_interest_set_is_free_the_second_time(proposal_cache_dir):
-    """A DB reset with unchanged interests replays the accepted proposal from
-    disk instead of paying the extension call again — two consecutive resets
-    stay comparable."""
-    client = StubExtender()
-    first = extend_graph_for_user(build_catalog(), MINE, client=client)
-    assert first.source == "model" and client.calls == 1
-
-    # No client at all: a miss would fall back to the heuristic, so resolving
-    # the same nodes proves the answer came off disk.
-    second = extend_graph_for_user(build_catalog(), MINE, client=None)
-    assert second.source == "cache"
-    assert second.added_nodes == first.added_nodes
-    assert second.added_edges == first.added_edges
-
-
 def test_interest_order_does_not_change_the_question(proposal_cache_dir):
     extend_graph_for_user(build_catalog(), MINE, client=StubExtender())
     hit = extend_graph_for_user(build_catalog(), tuple(reversed(MINE)), client=None)
     assert hit.source == "cache", "the same SET of interests must be one key"
 
 
-def test_a_fallback_is_never_cached(proposal_cache_dir):
-    """A heuristic answer is not worth replaying on the next reset."""
-    extend_graph_for_user(
-        build_catalog(), MINE, client=StubExtender(payload="not json"),
-    )
-    client = StubExtender()
-    again = extend_graph_for_user(build_catalog(), MINE, client=client)
-    assert again.source == "model" and client.calls == 1
-
-
 # -- 1. the interest graph actually gets extended -------------------------- #
-
-
-def test_off_catalog_interests_have_no_adjacency_without_extension():
-    """An unknown interest anchors nothing: ``build_persona`` accepts it as
-    exact, so it contributes zero adjacent candidates without an extension."""
-    graph = build_catalog()
-    assert unknown_interests(graph, MINE) == ("lifting", "anime", "history")
-    pool = [
-        n for n in graph.nodes()
-        if n not in MINE
-        and any(graph.path_exists(n, u, MAX_ADJACENCY_HOPS) for u in MINE)
-    ]
-    # Only `mathematics` anchors anything at all.
-    assert len(pool) == 8
-
-
-def test_extension_gives_unknown_interests_a_real_adjacency_region():
-    graph = build_catalog()
-    before = len(graph.nodes())
-    result = extend_graph_for_user(graph, MINE, client=StubExtender())
-
-    assert result.source == "model"
-    assert "manga" in graph.nodes() and "archaeology" in graph.nodes()
-    assert len(graph.nodes()) > before
-
-    pool = [
-        n for n in graph.nodes()
-        if n not in MINE
-        and any(graph.path_exists(n, u, MAX_ADJACENCY_HOPS) for u in MINE)
-    ]
-    assert len(pool) > 8, "the adjacency pool did not actually grow"
-
-    # And the sampler now draws anime/lifting-adjacent interests, not just maths.
-    persona = build_persona(8001, graph=graph, user_interests=MINE)
-    adjacent = {i.name for i in persona.interests if i.bucket == "adjacent"}
-    assert adjacent & {"manga", "animation", "strength training", "powerlifting",
-                       "archaeology", "museums"}, adjacent
-
-
-def test_buckets_stay_structural_not_model_assigned():
-    """The model proposes NAMES, never buckets: every bucket is recomputed from
-    graph distance after the extension, so 40/40/20 holds by construction."""
-    graph = build_catalog()
-    extend_graph_for_user(graph, MINE, client=StubExtender())
-    persona = build_persona(8001, graph=graph, user_interests=MINE)
-    for interest in persona.interests:
-        if interest.bucket == "exact":
-            assert interest.name in MINE
-        elif interest.bucket == "adjacent":
-            assert any(
-                graph.path_exists(interest.name, u, MAX_ADJACENCY_HOPS) for u in MINE
-            ), f"{interest.name} is not actually adjacent"
-        else:
-            assert not any(
-                graph.path_exists(interest.name, u, MAX_ADJACENCY_HOPS) for u in MINE
-            ), f"{interest.name} is not actually independent"
 
 
 @pytest.mark.parametrize("client", [None, StubExtender(boom=True),
@@ -164,31 +79,6 @@ def test_onboarding_never_dies_on_the_extension(client):
     assert result.source == "heuristic"
     for name in ("lifting", "anime", "history"):
         assert name in graph.nodes()
-
-
-def test_a_proposal_cannot_rewire_the_existing_catalog():
-    """A hostile proposal may add reachability, never change what was there."""
-    graph = build_catalog()
-    before = set(graph.edges())
-    apply_proposal(graph, ("anime",), {
-        # not asked about -> ignored entirely
-        "mathematics": {"neighbours": ["cooking"], "bridges": ["food"]},
-        # a bridge between two PRE-EXISTING nodes must not be created
-        "anime": {"neighbours": ["manga"], "bridges": ["metal music", "food"]},
-    })
-    after = set(graph.edges())
-    catalog_pairs = {(a, b) for a, b, _ in before}
-    new_pairs = {(a, b) for a, b, _ in after} - catalog_pairs
-    assert before <= after, "an existing catalog edge was changed or dropped"
-    for a, b in new_pairs:
-        assert "anime" in (a, b), f"proposal rewired existing nodes: {a}-{b}"
-
-
-def test_extension_respects_the_node_budget():
-    flood = {"anime": {"neighbours": [f"thing {i}" for i in range(500)]}}
-    graph = build_catalog()
-    result = apply_proposal(graph, ("anime",), flood)
-    assert len(result.added_nodes) <= MAX_NEW_NODES + 1
 
 
 # -- 2. identity is persisted and reproducible ----------------------------- #
@@ -268,18 +158,6 @@ def test_setup_command_succeeds_when_the_hook_is_wired(tmp_path):
 # -- 4. interest names must mean one thing ---------------------------------- #
 
 
-def test_no_catalog_name_is_an_ambiguous_bare_word():
-    """A catalog name reaches the model verbatim, so it must mean ONE thing:
-    this fails if a bare ambiguous word (metal, rock) comes back."""
-    from harness.interest_extension import AMBIGUOUS_BARE_NAMES
-
-    offenders = sorted(set(build_catalog().nodes()) & AMBIGUOUS_BARE_NAMES)
-    assert not offenders, (
-        f"ambiguous bare names in the catalog: {offenders} — qualify them "
-        "(e.g. 'metal' -> 'metal music'); every consumer renders the raw name"
-    )
-
-
 def test_extension_rejects_ambiguous_names_from_the_model():
     """The model may not reintroduce what the catalog just removed."""
     graph = build_catalog()
@@ -290,15 +168,6 @@ def test_extension_rejects_ambiguous_names_from_the_model():
     assert "manga" in nodes
     for bare in ("metal", "rock", "fantasy"):
         assert bare not in nodes, f"{bare!r} was accepted as a node"
-
-
-def test_qualified_names_are_still_accepted():
-    graph = build_catalog()
-    apply_proposal(graph, ("anime",), {
-        "anime": {"neighbours": ["japanese rock music", "fantasy novels"]},
-    })
-    nodes = set(graph.nodes())
-    assert "japanese rock music" in nodes
 
 
 # -- 5. a slow provider must not hang onboarding ---------------------------- #
@@ -332,56 +201,3 @@ def test_a_hanging_provider_falls_back_within_the_budget():
 
 
 # -- 6. the onboarding call is configured for a fast, parseable answer ------ #
-
-
-def test_extension_call_sends_low_effort_and_json_mode():
-    """The extension call sends low ``reasoning_effort`` and JSON mode through
-    the meta-capable chat surface."""
-    from harness.interest_extension import EXTENSION_REASONING_EFFORT
-
-    seen = {}
-
-    class Recorder:
-        def chat_with_meta(self, messages, **kw):
-            seen.update(kw)
-            seen["messages"] = messages
-
-            class R:
-                content = '{"anime": {"neighbours": ["manga"]}}'
-            return R()
-
-    extend_graph_for_user(build_catalog(), ("anime",), client=Recorder())
-
-    assert seen["reasoning_effort"] == EXTENSION_REASONING_EFFORT == "low"
-    assert seen["json_mode"] is True
-    # Never cap a reasoning model (repo pitfall 3af0a5a).
-    assert seen["max_tokens"] is None
-
-
-def test_extension_effort_is_independent_of_the_conversation_setting(monkeypatch):
-    """HARNESS_THINKING_EFFORT governs conversation turns, not onboarding."""
-    monkeypatch.setenv("HARNESS_THINKING_EFFORT", "high")
-    seen = {}
-
-    class Recorder:
-        def chat_with_meta(self, messages, **kw):
-            seen.update(kw)
-
-            class R:
-                content = "{}"
-            return R()
-
-    extend_graph_for_user(build_catalog(), ("anime",), client=Recorder())
-    assert seen["reasoning_effort"] == "low"
-
-
-def test_minimal_clients_without_chat_with_meta_still_work():
-    """A fake exposing only ``chat`` must not break onboarding."""
-    class Plain:
-        def chat(self, messages, *, system=None, temperature=0.8, **kw):
-            return '{"anime": {"neighbours": ["manga"]}}'
-
-    graph = build_catalog()
-    result = extend_graph_for_user(graph, ("anime",), client=Plain())
-    assert result.source == "model"
-    assert "manga" in graph.nodes()

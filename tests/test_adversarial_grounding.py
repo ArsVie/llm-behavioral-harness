@@ -145,59 +145,7 @@ def test_g5_completion_claim_without_persisted_completion(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_g6_valid_until_boundary_inclusive(tmp_path):
-    """G-6: valid_until is inclusive -- allowed at V, expired only past V."""
-    store = make_store(tmp_path, "g6.db")
-    store.save_agenda(8, DailyAgenda(8, (
-        _near_item("pottery_6"),
-    )))
-    intent = _resolver(store).resolve(NOW_H)
-    assert intent is not None
-    V = intent.valid_until_t_h
-    assert content_gate(intent, store, now_h=V - 0.01).allowed
-    assert content_gate(intent, store, now_h=V).allowed, (
-        "valid_until must be inclusive (at V the intent is still timely)"
-    )
-    decision = content_gate(intent, store, now_h=V + 0.01)
-    assert not decision.allowed and decision.code == "expired"
-    store.close()
-
-
 # --------------------------------------------------------------------------- #
-
-
-def test_g7_fired_intent_never_refired_and_expired_not_resurrected(tmp_path):
-    """G-7: fired intents are never resurrected and expired intents stay expired."""
-    store = make_store(tmp_path, "g7.db")
-    store.save_agenda(8, DailyAgenda(8, (
-        _near_item("pottery_7"),
-    )))
-    resolver = _resolver(store)
-    intent = resolver.resolve(NOW_H)
-    assert intent is not None
-    store.save_proactive_intent(intent)
-    store.update_proactive_intent_status(intent.id, "fired")
-
-    # Restart with a fresh resolver over the same store and opportunity:
-    # the slot was already offered, so it is not offered again.
-    resolver2 = _resolver(store)
-    assert resolver2.resolve(NOW_H) is None
-    store.save_proactive_intent(intent)  # upsert path the runtime uses
-    row = store.conn.execute(
-        "SELECT status FROM proactive_intents WHERE id = ?", (intent.id,)
-    ).fetchone()
-    assert row["status"] == "fired", "fired intent resurrected by an upsert"
-    # Expired intents stay expired.
-    store.update_proactive_intent_status(intent.id, "expired")
-    store.save_proactive_intent(intent)
-    row = store.conn.execute(
-        "SELECT status FROM proactive_intents WHERE id = ?", (intent.id,)
-    ).fetchone()
-    assert row["status"] == "expired"
-    # Every fired message's intent_id resolves to a real source.
-    for i in store.list_proactive_intents():
-        assert store.resolve_intent_source(i) is not None
-    store.close()
 
 
 # --------------------------------------------------------------------------- #

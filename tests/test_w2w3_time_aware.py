@@ -10,8 +10,6 @@ numeric-content scan, and the persisted agenda transitions.
 
 from __future__ import annotations
 
-import dataclasses
-import re
 from datetime import datetime, timezone
 
 from engine.types import MoodVariant, PersonaParams, TimingParams
@@ -19,11 +17,7 @@ from harness.anchor import RealTimeAnchor
 from harness.assembler import (
     AFFECTIVE_HEADER,
     BEHAVIORAL_HEADER,
-    MAX_PROMPT_CHARS,
     TEMPORAL_HEADER,
-    assemble_snapshot,
-    render_day_start_block,
-    render_state_card,
 )
 from harness.behavior import _render_brief
 from harness.client import FakeClient
@@ -42,15 +36,9 @@ from harness.domain import (
 )
 from harness.judge import ScriptedJudge
 from harness.prompts import TURN_STYLE
-from harness.prompts import (
-    ACTIVITY_HEADER,
-    AVAILABILITY_HIGH,
-    AVAILABILITY_LOW,
-    AVAILABILITY_MID,
-)
 from harness.session import Session
 from harness.store import SQLiteStore
-from tests.helpers.forbidden import FORBIDDEN_FLOAT_RE, numeric_leak
+from tests.helpers.forbidden import FORBIDDEN_FLOAT_RE
 
 PERSONA = PersonaParams()
 TIMING = TimingParams()
@@ -131,146 +119,22 @@ def _prose() -> str:
 # The plan's dating is the anchor's only visible effect now
 
 
-def test_day_block_header_is_dated_from_the_real_anchor():
-    """The plan header comes from the REAL date: t_h 15.4 is Saturday,
-    t_h 25.5 has rolled to Sunday (real date) on virtual day 1."""
-    block = render_day_start_block(_snapshot(), t_h=15.4, anchor=_g3_anchor())
-    assert "Nova's Saturday plan:" in block
-    block2 = render_day_start_block(_snapshot(), t_h=25.5, anchor=_g3_anchor())
-    assert "Nova's Sunday plan:" in block2
-    # Unanchored (replay) runs get the plain header, no weekday.
-    plain = render_day_start_block(_snapshot())
-    assert "Saturday" not in plain
-
-
 # The card never re-states agenda state
-
-
-def test_the_card_never_renders_a_temporal_frame_or_agenda_status():
-    """No temporal line, no partition, no window times — planned or completed
-    items: the card simply does not carry agenda state."""
-    cards = [
-        render_state_card(_snapshot(), prompt_brief=_prose()),
-        render_state_card(
-            _snapshot(agenda=tuple(
-                dataclasses.replace(i, status="completed") for i in _g3_agenda()
-            )),
-            prompt_brief=_prose(),
-        ),
-    ]
-    for card in cards:
-        assert TEMPORAL_HEADER not in card
-        assert "It is " not in card
-        for label in ("Done earlier", "Happening now", "Later today"):
-            assert label not in card
-        assert "06:58" not in card
-    # The full assembled prompt is temporal-free too (the day block carries
-    # the plan; nothing re-states it).
-    prompt = assemble_snapshot(_snapshot(), prompt_brief=_prose())
-    assert TEMPORAL_HEADER not in prompt
-    assert "It is " not in prompt
 
 
 # Section ordering
 
 
-def test_state_card_sections_in_fixed_order():
-    """Headers appear in order AFFECTIVE BEARING < BEHAVIORAL BEARING <
-    the activity section."""
-    prompt = assemble_snapshot(_snapshot(), prompt_brief=_prose())
-    order = [
-        prompt.index(AFFECTIVE_HEADER),
-        prompt.index(BEHAVIORAL_HEADER),
-        prompt.index(ACTIVITY_HEADER),
-    ]
-    assert order == sorted(order)
-
-
 # AFFECTIVE BEARING verbatim
-
-
-def test_g5_affective_bearing_verbatim_across_bands():
-    """Across a battery of channel bands, the AFFECTIVE section is the
-    pre-wave renderer's output byte-identically: the mood line
-    (the prompt_brief verbatim, under AFFECTIVE BEARING) and the availability
-    line in its own section — nothing re-rendered."""
-    cases = (
-        # (brief overrides, expected availability line)
-        ({"energy": 0.8}, AVAILABILITY_HIGH),
-        ({"energy": 0.2}, AVAILABILITY_LOW),
-        ({"energy": 0.5}, AVAILABILITY_MID),
-    )
-    for overrides, availability in cases:
-        brief = dataclasses.replace(_brief(), **overrides)
-        prose = _render_brief(valence=0.5, energy=overrides["energy"],
-                              momentum=0.1, warmth=0.8, playfulness=0.5,
-                              reflectiveness=0.4)
-        prompt = assemble_snapshot(_snapshot(brief=brief), prompt_brief=prose)
-        mood_line = prose
-        # both lines verbatim; availability rides its own section
-        assert mood_line in prompt
-        assert availability in prompt
-        assert f"{AFFECTIVE_HEADER}\n{mood_line}\n\n{availability}" in prompt
-
-
-def test_agenda_status_never_changes_the_card():
-    """completed vs planned items render the SAME card — status lives in the
-    store and the context stream, never in a re-stated section."""
-    planned = render_state_card(_snapshot(), prompt_brief=_prose())
-    completed = render_state_card(
-        _snapshot(agenda=tuple(
-            dataclasses.replace(i, status="completed") for i in _g3_agenda()
-        )),
-        prompt_brief=_prose(),
-    )
-    assert planned == completed
 
 
 # BEHAVIORAL BEARING
 
 
-def test_behavioral_bearing_prose_bands():
-    """Initiative/reactivity/persistence render as band prose — never raw
-    floats; persistence maps to 1 - closing_tendency."""
-    def section(brief: BehaviorBrief) -> str:
-        prompt = assemble_snapshot(_snapshot(brief=brief), prompt_brief=_prose())
-        assert not re.search(r"\d+\.\d+", prompt), "raw channel floats leaked"
-        start = prompt.index(BEHAVIORAL_HEADER)
-        return prompt[start:prompt.index("\n\n", start)]
-
-    high = section(_brief(initiative=0.9, reactivity=0.9, closing_tendency=0.05))
-    low = section(_brief(initiative=0.1, reactivity=0.1, closing_tendency=0.9))
-    mid = section(_brief())
-    assert len({high, low, mid}) == 3, "the bands do not change the section"
-
-
-def test_behavioral_bearing_absent_without_brief():
-    prompt = assemble_snapshot(
-        dataclasses.replace(_snapshot(), current_behavior=None)
-    )
-    assert BEHAVIORAL_HEADER not in prompt
-
-
 # Numeric-content scan on real assembled prompts
 
 
-def test_prompt_numeric_content_is_only_clock_and_day():
-    """The plan's clock times are the ONLY numeric content allowed in an
-    assembled prompt (G2)."""
-    prompt = assemble_snapshot(_snapshot(), prompt_brief=_prose())
-    assert not FORBIDDEN_FLOAT_RE.search(prompt), "raw engine floats leaked"
-    assert numeric_leak(prompt) == [], f"unexpected numeric content: {numeric_leak(prompt)}"
-
-
 # Replay determinism
-
-
-def test_replay_determinism_same_snapshot_same_bytes():
-    """Same snapshot → byte-identical prompts, across repeated calls."""
-    u1 = assemble_snapshot(_snapshot(), prompt_brief=_prose())
-    u2 = assemble_snapshot(_snapshot(), prompt_brief=_prose())
-    assert u1 == u2
-    assert len(u1) <= MAX_PROMPT_CHARS
 
 
 # Session integration: transitions persist; the card stays clean

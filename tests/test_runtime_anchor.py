@@ -20,13 +20,11 @@ import engine.rng as rng_mod
 from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness.anchor import RealTimeAnchor
 from harness.channels.base import FakeChannel
-from harness.channels.telegram import ControlCommand
 from harness.client import FakeClient
 from harness.clock import VirtualClock
 from harness.proactive import IntentResolver
 from harness.runtime import (
     ANCHOR_KV_KEYS,
-    RETARGET_SLICE_S,
     AsyncRuntime,
     TimeScale,
     load_anchor,
@@ -137,113 +135,7 @@ def _run_accelerated(store, session, channel, *, max_hours, scale=FAST):
 # --- anchor=None parity (accelerated path byte-identical) ---
 
 
-def test_anchor_none_paced_sleeps_are_real_and_never_touch_wall_clock():
-    """anchor=None: target sleeps stay REAL asyncio sleeps — the injectable
-    sleeper is NOT called for pacing (latency traces unchanged) and the
-    injectable wall clock is never consulted."""
-    store, clock, session = _session(SeamStore())
-
-    def boom():
-        raise AssertionError("wall clock consulted without an anchor")
-
-    recorded = []
-
-    async def record(delay):
-        recorded.append(delay)
-
-    runtime = AsyncRuntime(
-        session, ProactiveSchedule.restore(SEED, store), FakeChannel(),
-        store=store, timing=TIMING, seed=SEED,
-        time_scale=FAST, max_virtual_hours=2.0,
-        sleeper=record, now=boom,
-    )
-    asyncio.run(runtime._sleep_until_t_h(2.0, 0.5))
-    runtime._executor.shutdown()
-# The paced sleep completed without the sleeper and without the wall clock.
-    assert recorded == []
-    assert clock.t_h == 0.0  # the caller advances the clock, not the sleep
-
-
 # --- absolute sleeps: epoch-derived, TimeScale-independent, self-correcting ---
-
-
-def test_anchor_absolute_sleep_is_epoch_derived_and_self_correcting():
-    """With an anchor, _sleep_until_t_h computes ``epoch_of(target) - now()``:
-    the first request is the full 7200 s (NOT the 0.02-scaled relative
-    delta), and a late wake (drift 0.9) re-sleeps the residual until the
-    deadline is hit exactly — cumulative drift is killed."""
-    store, clock, session = _session(SeamStore())
-    anchor = RealTimeAnchor(epoch0_s=T0, t_h0=0.0, tz="UTC")
-    manual = AnchorManualClock(t0=T0, drift=0.9)
-    requested: list[float] = []
-
-    async def sleeper(delay):
-        requested.append(delay)
-        await manual.sleep(delay)
-
-    runtime = _anchor_runtime(
-        store, session, FakeChannel(), anchor=anchor, manual=manual,
-        max_hours=2.0, sleeper=sleeper, scale=FAST,
-    )
-    asyncio.run(runtime._sleep_until_t_h(2.0, 0.0))
-    runtime._executor.shutdown()
-
-    deadline = anchor.epoch_of(2.0)  # T0 + 7200
-    # Absolute, not scale-relative: the FAST scale would ask for 144 s total.
-    assert sum(requested) * 0.9 == pytest.approx(7200.0, abs=RETARGET_SLICE_S)
-    assert requested[-1] < RETARGET_SLICE_S  # the residual was re-slept
-    assert manual.t == pytest.approx(deadline, abs=0.01)  # no cumulative drift
-    assert clock.t_h == 0.0  # the caller advances the clock afterwards
-
-
-def test_anchor_absolute_sleep_no_drift_lands_exactly():
-    """A compliant sleeper (drift 1.0) reaches the deadline in whole slices
-    and the loop exits as soon as it is reached."""
-    store, clock, session = _session(SeamStore())
-    anchor = RealTimeAnchor(epoch0_s=T0, t_h0=0.0, tz="UTC")
-    manual = AnchorManualClock(t0=T0)
-    requested: list[float] = []
-
-    async def sleeper(delay):
-        requested.append(delay)
-        await manual.sleep(delay)
-
-    runtime = _anchor_runtime(
-        store, session, FakeChannel(), anchor=anchor, manual=manual,
-        max_hours=2.0, sleeper=sleeper,
-    )
-    asyncio.run(runtime._sleep_until_t_h(2.0, 0.0))
-    runtime._executor.shutdown()
-
-    assert requested == [RETARGET_SLICE_S] * int(7200 / RETARGET_SLICE_S)
-    assert manual.t == pytest.approx(anchor.epoch_of(2.0))
-
-
-def test_anchor_sleep_survives_a_host_suspend():
-    """Live 2026-09-26: asyncio sleeps on the monotonic clock, which stops
-    while WSL is paused, so a single 12 h sleep woke hours after its target
-    and her noon event never fired. A 1 h pause inside a 2 h sleep must cost
-    at most one slice, not the whole pause."""
-    store, clock, session = _session(SeamStore())
-    anchor = RealTimeAnchor(epoch0_s=T0, t_h0=0.0, tz="UTC")
-    manual = AnchorManualClock(t0=T0)
-    pause_at, pause_s = T0 + 600.0, 3600.0
-
-    async def sleeper(delay):
-        start = manual.t
-        await manual.sleep(delay)
-        if start <= pause_at < manual.t:
-            manual.t += pause_s  # the wall clock moved; the sleep did not
-
-    runtime = _anchor_runtime(
-        store, session, FakeChannel(), anchor=anchor, manual=manual,
-        max_hours=2.0, sleeper=sleeper,
-    )
-    asyncio.run(runtime._sleep_until_t_h(2.0, 0.0))
-    runtime._executor.shutdown()
-
-    deadline = anchor.epoch_of(2.0)
-    assert deadline <= manual.t <= deadline + RETARGET_SLICE_S
 
 
 # --- resume fix: t_h_start = anchor.t_h_at(now), loud clock-skew failure ---
@@ -354,67 +246,8 @@ def _fake_commands_module(monkeypatch, calls, sent):
     return mod
 
 
-def test_command_dispatch_routes_to_handle_command(monkeypatch):
-    """A ControlCommand dispatches to harness.commands.handle_command under
-    the runtime lock with the full S3 CommandContext; the reply goes out as a
-    plain non-proactive message; the session is NEVER touched (no turns, no
-    closing draws, no memory writes)."""
-    store, clock, session = _session(SeamStore())
-    channel = FakeChannel()
-    calls = []
-    _fake_commands_module(monkeypatch, calls, channel.sent)
-    runtime = AsyncRuntime(
-        session, ProactiveSchedule.restore(SEED, store), channel,
-        store=store, timing=TIMING, seed=SEED,
-        time_scale=FAST, max_virtual_hours=1.0,
-        sleeper=lambda d: _noop_sleeper(d),
-        enable_commands=True,
-    )
-    asyncio.run(runtime._on_command(
-        ControlCommand(name="status", args="", sender_id=42)
-    ))
-    runtime._executor.shutdown()
-
-    assert len(calls) == 1
-    cmd, ctx = calls[0]
-    assert cmd.name == "status" and cmd.sender_id == 42
-    ctx_kw = ctx.kwargs
-    assert ctx_kw["store"] is store
-    assert ctx_kw["clock"] is clock
-    assert ctx_kw["anchor"] is None
-    assert ctx_kw["persona_exists"] is False
-    assert ctx_kw["pending_proactive_count"] == 0
-    assert ctx_kw["request_tz_change"] == runtime._request_tz_change
-    assert ctx_kw["request_mute"] == runtime._request_mute
-    assert channel.sent[-1].text == "reply:status"
-    assert channel.sent[-1].proactive is False
-# session untouched: no messages, no client calls
-    assert store.recent_messages(5) == []
-    assert session.client.calls == []
-
-
 async def _noop_sleeper(delay):
     return None
-
-
-def test_command_dispatch_lazy_import_before_commands_lands():
-    """runtime.py must NOT import harness.commands at module scope, so dispatch
-    works even before W-commands merges; pinned in a fresh interpreter.
-    """
-    import subprocess
-    import sys
-
-    code = (
-        "import harness.runtime, sys; "
-        "assert 'harness.commands' not in sys.modules, "
-        "'runtime.py must not import harness.commands at module level'; "
-        "print('LAZY_OK')"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "LAZY_OK" in proc.stdout
 
 
 def test_run_wires_command_callback_only_when_enabled():

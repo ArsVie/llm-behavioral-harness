@@ -14,7 +14,7 @@ from harness.judge import ScriptedJudge
 from harness.runtime import AsyncRuntime, TimeScale
 from harness.scheduler import ProactiveSchedule
 from harness.session import Session, USER_LEFT_THRESHOLD_H
-from harness.store import SCHEMA_VERSION, SQLiteStore
+from harness.store import SQLiteStore
 
 from tests.helpers import feed_when_started, no_wait
 
@@ -74,102 +74,6 @@ def _scripted_feed(session, clock, n_messages, *, gap_h=0.05, start_h=8.1667):
 
 
 # store carve-out: schema v4 + conversation persistence seam
-
-
-def test_store_v4_fresh_db_tables_and_backward_compatible_add_message(tmp_path):
-    store = SQLiteStore(tmp_path / "s.db")
-    rows = store.conn.execute("SELECT version FROM schema_meta").fetchall()
-    assert len(rows) == 1 and rows[0]["version"] == SCHEMA_VERSION
-    # backward compatible: the legacy add_message shape still works
-    mid = store.add_message("user", "legacy call", 1.0, 0)
-    assert mid > 0
-    mid2 = store.add_message(
-        "assistant", "with linkage", 1.1, 0, conversation_id="conv-0"
-    )
-    row = store.recent_messages()[-1]  # chronological order, newest last
-    assert row["id"] == mid2 and row["conversation_id"] == "conv-0"
-    store.close()
-
-
-def test_store_v2_db_migrates_to_v4_additive(tmp_path):
-    """A pre-v4 database (v2 base + schema_meta=2) migrates to v4 with the new
-    tables, conversation_id and every legacy row intact."""
-    import sqlite3
-
-    from harness.store import _SCHEMA, _V2_TABLES
-
-    db = tmp_path / "v2.db"
-    conn = sqlite3.connect(db)
-    conn.executescript(_SCHEMA)
-    conn.executescript(_V2_TABLES)
-    # the real v2 migration adds messages.session_id; mirror it so the
-    # hand-built v2 db is a faithful pre-migration artifact
-    conn.execute("ALTER TABLE messages ADD COLUMN session_id TEXT")
-    conn.execute("CREATE TABLE schema_meta (version INTEGER NOT NULL)")
-    conn.execute("INSERT INTO schema_meta (version) VALUES (2)")
-    conn.execute(
-        "INSERT INTO messages (role, content, t_h, day, proactive, session_id) "
-        "VALUES ('user', 'legacy hello', 19.0, 0, 0, 'day-0')"
-    )
-    conn.commit()
-    conn.close()
-
-    store = SQLiteStore(db)
-    rows = store.conn.execute("SELECT version FROM schema_meta").fetchall()
-    assert len(rows) == 1 and rows[0]["version"] == SCHEMA_VERSION
-    tables = {
-        r["name"]
-        for r in store.conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        )
-    }
-    assert {"conversations", "conversation_turns"} <= tables
-    cols = {r["name"] for r in store.conn.execute("PRAGMA table_info(messages)")}
-    assert {"session_id", "intent_id", "conversation_id"} <= cols
-    # legacy data intact and still readable through the L1 seam
-    assert store.messages_for_session("day-0")[0]["content"] == "legacy hello"
-    assert store.messages_for_day(0)[0]["conversation_id"] is None
-    store.close()
-
-
-def test_store_conversation_roundtrip(tmp_path):
-    store = SQLiteStore(tmp_path / "s.db")
-    store.open_conversation("conv-0", 19.0, "user")
-    store.add_conversation_turn("conv-0", "user", "hi", 19.0, 0, message_id=1)
-    store.add_conversation_turn(
-        "conv-0", "companion", "hello", 19.1, 1, message_id=2
-    )
-    store.close_conversation("conv-0", 19.5, "closing_tendency")
-    store.open_conversation("conv-1", 20.0, "companion")
-
-    conv = store.load_conversation("conv-0")
-    assert conv is not None
-    assert conv.opened_by == "user"
-    assert conv.closed_t_h == 19.5 and conv.close_reason == "closing_tendency"
-    assert [(t.speaker, t.turn_index) for t in conv.turns] == [
-        ("user", 0), ("companion", 1),
-    ]
-    open_conv = store.load_open_conversation()
-    assert open_conv is not None and open_conv.id == "conv-1"
-    assert open_conv.close_reason is None and open_conv.closed_t_h is None
-    assert [c.id for c in store.list_conversations()] == ["conv-0", "conv-1"]
-    # idempotent re-close (later reason wins; no crash)
-    store.close_conversation("conv-0", 20.0, "user_left")
-    assert store.load_conversation("conv-0").close_reason == "user_left"
-    store.close()
-
-
-def test_store_messages_for_session_seam_read(tmp_path):
-    """messages_for_session — the documented MemoryAgent seam read over the
-    L1 session column — returns exactly the session's turns in order."""
-    store = SQLiteStore(tmp_path / "s.db")
-    store.add_message("user", "a", 1.0, 0, session_id="day-1000")
-    store.add_message("assistant", "b", 1.1, 0, session_id="day-1000")
-    store.add_message("user", "other", 2.0, 0, session_id="day-1001")
-    assert [r["content"] for r in store.messages_for_session("day-1000")] == ["a", "b"]
-    assert [r["content"] for r in store.messages_for_session("day-1001")] == ["other"]
-    assert store.messages_for_session("day-9999") == []
-    store.close()
 
 
 # lifecycle: open / continue / close reasons

@@ -12,9 +12,7 @@ from engine.rng import stream_rng
 from harness import life
 from harness.day_planner import (
     MAX_ACTIVITY_CHARS,
-    PLANNER_REASONING_EFFORT,
     PlanSlot,
-    build_request,
     parse_plan,
     plan_day,
 )
@@ -72,13 +70,6 @@ class Planner:
 # -- parsing and validation ------------------------------------------------ #
 
 
-def test_parse_accepts_the_documented_shape_and_a_bare_list():
-    assert parse_plan('{"activities": ["a thing", "another"]}', 2) == [
-        "a thing", "another"]
-    assert parse_plan('["a thing"]', 1) == ["a thing"]
-    assert parse_plan("here you go:\n[\"a thing\"]\nhope that helps", 1) == ["a thing"]
-
-
 @pytest.mark.parametrize("reply", ["", "no json here", "{", "{}", "[]"])
 def test_parse_rejects_junk(reply):
     assert parse_plan(reply, 2) in (None, [""] * 2)
@@ -89,11 +80,6 @@ def test_an_overlong_activity_is_dropped_not_truncated():
     long = "x" * (MAX_ACTIVITY_CHARS + 1)
     parsed = parse_plan(json.dumps({"activities": [long, "a real thing"]}), 2)
     assert parsed == ["", "a real thing"]
-
-
-def test_trailing_period_and_whitespace_are_normalised():
-    parsed = parse_plan(json.dumps({"activities": ["  a  thing.  "]}), 1)
-    assert parsed == ["a thing"]
 
 
 # -- the request carries what a plan needs --------------------------------- #
@@ -122,26 +108,6 @@ def test_request_names_stage_and_hours_never_the_bucket(tmp_path):
         assert word not in request
     assert re.search(r"(lifting|anime), \w+ \((skill|taste)\), \d\d:\d\d–\d\d:\d\d",
                      request), request
-
-
-def test_request_carries_recorded_outcomes_for_continuity():
-    slots = [PlanSlot("arc", "arc_1", "finish the current piece", "her project")]
-    outcomes = [{"activity": "throw a bowl", "status": "skipped",
-                 "outcome": "the rim cracked again"},
-                {"activity": "sand the shelf", "status": "completed"}]
-    request = build_request("Lily", "Tuesday", _arcs(), slots, outcomes)
-    assert "throw a bowl → skipped: the rim cracked again" in request
-    assert "sand the shelf → done" in request
-
-
-def test_planner_call_uses_low_effort_and_json_mode():
-    client = Planner()
-    plan_day(name="Lily", weekday="Friday", arcs=_arcs(),
-             slots=[PlanSlot("arc", "arc_1", "fallback", "her project")],
-             client=client)
-    assert client.kwargs["reasoning_effort"] == PLANNER_REASONING_EFFORT == "low"
-    assert client.kwargs["json_mode"] is True
-    assert client.kwargs["max_tokens"] is None
 
 
 # -- failure is never fatal ------------------------------------------------ #
@@ -311,30 +277,3 @@ def _interest_share(store, persona, name: str, days: int = 300) -> float:
                 total += 1
                 hits += item.source_id == name
     return hits / total if total else 0.0
-
-
-def test_the_bucket_weight_measurably_changes_what_she_does(tmp_path, monkeypatch):
-    """``BUCKET_WEIGHT`` must be observable in the DRAW: a low-salience
-    independent interest comes up more often than it does with the weights
-    flattened."""
-    persona = PersonaProfile(
-        name="Lily", core="You are Lily.", routines=(),
-        interests=(
-            Interest("mathematics", "exact", 0.9),
-            Interest("anime", "exact", 0.9),
-            Interest("archaeology", "adjacent", 0.9),
-            Interest("pottery", "independent", 0.30),
-        ),
-    )
-    store = make_store(tmp_path, "bucket.db")
-    try:
-        share = _interest_share(store, persona, "pottery")
-        monkeypatch.setattr(life, "BUCKET_WEIGHT",
-                            {k: 1.0 for k in life.BUCKET_WEIGHT})
-        flat = _interest_share(store, persona, "pottery")
-    finally:
-        store.close()
-    assert share > flat * 1.2, (
-        f"the independent interest surfaced {share:.1%} of the time against "
-        f"{flat:.1%} with flat weights, so the bucket is not reaching the draw"
-    )

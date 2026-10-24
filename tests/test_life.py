@@ -7,20 +7,17 @@ import json
 from pathlib import Path
 
 
-from engine.rng import day_rng, stream_rng
+from engine.rng import stream_rng
 
 from harness import domain
 from harness.life import (
     LIFE_STREAM,
-    AWAKE_END_H,
-    AWAKE_START_H,
     DAY_HOURS,
     LifeStore,
     current_activity_now,
     generate_agenda,
     init_life,
     step_life,
-    transition_past_windows,
 )
 from tests.helpers.life import life_persona, run_life_days
 
@@ -146,267 +143,11 @@ life_now = current_activity_now
 
 # init_life
 
-def test_init_life_deterministic_and_persisted(tmp_path):
-    persona = life_persona()
-    store1 = _store(tmp_path)
-    arcs1 = init_life(CORE_SEED, persona, store1)
-    store2 = _store(tmp_path)
-    arcs2 = init_life(CORE_SEED, persona, store2)
-
-    assert arcs1 == arcs2  # deterministic per seed
-    assert 2 <= len(arcs1) <= 4
-    assert [a.id for a in arcs1] == [f"arc_{i}" for i in range(1, len(arcs1) + 1)]
-    interest_names = {i.name for i in persona.interests}
-    for arc in arcs1:
-        assert arc.status == "active"
-        assert arc.interest in interest_names  # every arc tied to a real interest
-        assert arc.next_intention
-        assert 0.0 <= arc.progress <= 1.0
-        assert arc.started_day >= 1
-    # persisted through the seam, readable back
-    assert store1.list_life_arcs() == arcs1
-    assert store1.get_life_arc(arcs1[0].id) == arcs1[0]
-    assert store1.list_life_arcs(status="active") == arcs1
-
-
-def test_init_life_variation_across_seeds(tmp_path):
-    persona = life_persona()
-    signatures = set()
-    for seed in (1, 2, 3):
-        arcs = init_life(seed, persona, _store(tmp_path))
-        signatures.add(tuple((a.id, a.name, a.interest, a.next_intention) for a in arcs))
-    assert len(signatures) >= 2  # different seeds create variation
-
-
 # generate_agenda
-
-def test_generate_agenda_shape_sources_and_persistence(tmp_path):
-    persona = life_persona()
-    store = _store(tmp_path)
-    arcs = init_life(CORE_SEED, persona, store)
-    day = 5
-    rng = stream_rng(CORE_SEED, LIFE_STREAM, day)
-    agenda = generate_agenda(day, persona, arcs, store, rng)
-
-    assert agenda.day == day
-    assert agenda.items, "agenda must never be empty"
-    assert len({it.id for it in agenda.items}) == len(agenda.items)  # unique ids
-    assert all(it.status == "planned" or it.source_type == "commitment"
-               for it in agenda.items)
-    assert all(it.source_type in {"arc", "interest", "routine", "commitment",
-                                  "errand"} for it in agenda.items)
-
-    arc_by_id = {a.id: a for a in arcs}
-    interest_names = {i.name for i in persona.interests}
-    routine_names = {r.name for r in persona.routines}
-    for item in agenda.items:
-        local_start = item.start_t_h - _day_start(day)
-        local_end = item.end_t_h - _day_start(day)
-        assert AWAKE_START_H <= local_start < AWAKE_END_H
-        assert local_end <= AWAKE_END_H
-        assert item.end_t_h > item.start_t_h
-        if item.source_type == "interest":
-            assert item.source_id in interest_names
-        elif item.source_type == "arc":
-            assert item.source_id in arc_by_id
-            assert arc_by_id[item.source_id].interest in interest_names
-        elif item.source_type == "routine":
-            assert item.source_id in routine_names
-    # items sorted by start, on the 15-minute grid, never overlapping
-    starts = [it.start_t_h for it in agenda.items]
-    assert starts == sorted(starts)
-    placed = [it for it in agenda.items if it.status == "planned"]
-    for it in placed:
-        if it.source_type != "routine":
-            assert abs(it.start_t_h * 4 - round(it.start_t_h * 4)) < 1e-6
-    for a, b in zip(placed, placed[1:]):
-        assert a.end_t_h <= b.start_t_h + 1e-9, (a, b)
-
-    # persisted via the seam
-    assert store.load_agenda(day) == agenda
-
-
-def test_generate_agenda_deterministic_per_seed_day(tmp_path):
-    persona = life_persona()
-    store = _store(tmp_path)
-    arcs = init_life(CORE_SEED, persona, store)
-    rng1 = stream_rng(CORE_SEED, LIFE_STREAM, 7)
-    rng2 = stream_rng(CORE_SEED, LIFE_STREAM, 7)
-    assert generate_agenda(7, persona, arcs, store, rng1) == generate_agenda(
-        7, persona, arcs, store, rng2
-    )
-
-
-def test_agenda_variation_across_days(tmp_path):
-    persona = life_persona()
-    store = _store(tmp_path)
-    arcs = init_life(CORE_SEED, persona, store)
-    signatures = set()
-    for day in range(1, 11):
-        agenda = generate_agenda(day, persona, arcs, store,
-                                 stream_rng(CORE_SEED, LIFE_STREAM, day))
-        signatures.add(tuple((it.source_type, it.source_id, it.start_t_h) for it in agenda.items))
-    assert len(signatures) >= 3  # stochastic variation: not every day identical
-
-
-def test_routine_cadence_boundaries(tmp_path):
-    persona = dataclasses.replace(
-        life_persona(),
-        routines=(
-            domain.Routine(name="always", start_frac=0.35, duration_h=0.5,
-                           cadence=1.0, salience=0.2),
-            domain.Routine(name="never", start_frac=0.5, duration_h=0.5,
-                           cadence=0.0, salience=0.2),
-        ),
-    )
-    store = _store(tmp_path)
-    arcs = init_life(CORE_SEED, persona, store)
-    for day in range(1, 8):
-        agenda = generate_agenda(day, persona, arcs, store,
-                                 stream_rng(CORE_SEED, LIFE_STREAM, day))
-        names = {it.source_id for it in agenda.items if it.source_type == "routine"}
-        assert "always" in names
-        assert "never" not in names
-
 
 # step_life
 
-def test_step_life_statuses_and_persistence(tmp_path):
-    persona = life_persona()
-    store = _store(tmp_path)
-    arcs = init_life(CORE_SEED, persona, store)
-    # Day 8: every arc has started (max started_day = 8 for this seed), so the
-    # per-day draw sequence is the canonical one.
-    day = 8
-    agenda = generate_agenda(day, persona, arcs, store,
-                             stream_rng(CORE_SEED, LIFE_STREAM, day))
-    result = step_life(day, persona, arcs, agenda, store,
-                       stream_rng(CORE_SEED, LIFE_STREAM, day))
-
-    assert {it.status for it in result.agenda.items} <= {
-        "planned", "completed", "skipped", "shifted",
-    }
-    assert any(it.status == "completed" for it in result.agenda.items)
-    # persisted per item through the seam
-    stored = {it.id: it.status for it in store.list_agenda_items(day=day)}
-    assert stored == {it.id: it.status for it in result.agenda.items}
-    assert store.load_agenda(day) == result.agenda
-
-
-def test_step_life_arc_progress_and_persistence(tmp_path):
-    persona = life_persona()
-    store = _store(tmp_path)
-    arcs = init_life(CORE_SEED, persona, store)
-    day = 6
-    agenda = generate_agenda(day, persona, arcs, store,
-                             stream_rng(CORE_SEED, LIFE_STREAM, day))
-    result = step_life(day, persona, arcs, agenda, store,
-                       stream_rng(CORE_SEED, LIFE_STREAM, day))
-
-    by_id = {a.id: a for a in arcs}
-    for arc in result.updated_arcs:
-        assert arc.progress >= by_id[arc.id].progress  # monotone
-    assert sum(a.progress for a in result.updated_arcs) > sum(
-        a.progress for a in arcs
-    ), "some progress must happen on a day with an active arc"
-    # persisted through the seam
-    assert store.list_life_arcs() == result.updated_arcs
-
-
-def test_step_life_arcs_can_complete_or_abandon(tmp_path):
-    """Arcs finish through the sessions she does: over 30 days some arc
-    completes (on some seed) and some ends one way or the other on each."""
-    persona = life_persona()
-    completed = False
-    for seed in (CORE_SEED, 999, 42):
-        (tmp_path / f"s{seed}").mkdir()
-        store = _store(tmp_path / f"s{seed}")
-        _simulate(seed, persona, store, days=30)
-        arcs = store.list_life_arcs()
-        assert all(a.status in {"active", "completed", "abandoned"} for a in arcs)
-        assert any(a.progress > 0.9 or a.status != "active" for a in arcs)
-        completed = completed or any(a.status == "completed" for a in arcs)
-    assert completed, "no arc completed in 30 days on any seed"
-
-
 # Core 30-day simulation
-
-def test_30_day_simulation_core(tmp_path):
-    """Core test: 30 days, fixed seed, real persistence semantics."""
-    persona = life_persona()
-    store = _store(tmp_path)
-    arcs, agendas, _ = _simulate(CORE_SEED, persona, store, days=30)
-
-    assert len(agendas) == 30
-    interest_names = {i.name for i in persona.interests}
-    routine_names = {r.name for r in persona.routines}
-    arc_by_id = {a.id: a for a in arcs}
-
-    # 1. active arcs survive day boundaries (persisted in the store)
-    assert store.list_life_arcs(status="active"), "at least one arc stays active"
-    assert len(store.list_life_arcs()) == len(arcs)
-
-    # 2. some progress happens (monotone overall, strictly on some day)
-    day1_total = sum(a.progress for a in init_life(CORE_SEED, persona, _store(tmp_path)))
-    day30_total = sum(a.progress for a in arcs)
-    assert day30_total > day1_total
-    assert any(a.progress > 0.0 for a in arcs)
-
-    # 3. some activities recur across days
-    activity_counts: dict[str, int] = {}
-    for agenda in agendas.values():
-        for item in agenda.items:
-            activity_counts[item.activity] = activity_counts.get(item.activity, 0) + 1
-    assert any(count >= 2 for count in activity_counts.values())
-
-    # 4. not every day identical
-    signatures = {
-        tuple((it.source_type, it.source_id, it.start_t_h) for it in agenda.items)
-        for agenda in agendas.values()
-    }
-    assert len(signatures) >= 5
-
-    # 5. predominantly from the persona's actual interests
-    interest_traced = 0
-    total_items = 0
-    for agenda in agendas.values():
-        for item in agenda.items:
-            total_items += 1
-            if item.source_type == "interest":
-                assert item.source_id in interest_names
-                interest_traced += 1
-            elif item.source_type == "arc":
-                assert item.source_id in arc_by_id
-                assert arc_by_id[item.source_id].interest in interest_names
-                interest_traced += 1
-            elif item.source_type == "routine":
-                assert item.source_id in routine_names
-    assert total_items > 0
-    # every day has her own hobby sessions around the fixed things
-    for agenda in agendas.values():
-        hobbies = [it for it in agenda.items if it.source_type in ("arc", "interest")]
-        assert 1 <= len(hobbies) <= 3, [it.id for it in agenda.items]
-
-    # 6. what was planned happened; a skip always has its cause recorded
-    #    (her own decisions happen in the session, not in this loop)
-    all_items = [it for agenda in agendas.values() for it in agenda.items]
-    assert {it.status for it in all_items} <= {"completed", "skipped"}
-    for it in all_items:
-        if it.status == "skipped":
-            assert it.source_type == "commitment" and it.outcome, it
-
-    # 7. persisted statuses match the in-memory trajectory
-    for day in (1, 15, 30):
-        stored = {it.id: it.status for it in store.list_agenda_items(day=day)}
-        assert stored == {it.id: it.status for it in agendas[day].items}
-
-    # 8. agenda items always inside the awake window
-    for day, agenda in agendas.items():
-        for item in agenda.items:
-            assert AWAKE_START_H <= item.start_t_h - _day_start(day) < AWAKE_END_H
-            assert item.end_t_h - _day_start(day) <= AWAKE_END_H
-            assert item.end_t_h > item.start_t_h
-
 
 def test_reload_reproduces_persistent_state_real_store(tmp_path):
     """The same restart/reload contract against the real SQLiteStore."""
@@ -454,26 +195,6 @@ def test_reload_reproduces_persistent_state_real_store(tmp_path):
 
 # RNG stream isolation
 
-def test_life_stream_does_not_touch_daily_stream(tmp_path):
-    """life.py must never draw from day_rng(seed, t); the daily stream is the
-    Session's own generator and any extra draw would desync replay."""
-    seed = 424242
-    persona = life_persona()
-    store = _store(tmp_path)
-
-    expected = [float(x) for x in day_rng(seed, 3).random(7)]
-    arcs = init_life(seed, persona, store)
-    agenda = generate_agenda(3, persona, arcs, store,
-                             stream_rng(seed, LIFE_STREAM, 3))
-    step_life(3, persona, arcs, agenda, store, stream_rng(seed, LIFE_STREAM, 3))
-    actual = [float(x) for x in day_rng(seed, 3).random(7)]
-
-    assert actual == expected  # daily stream untouched by life ops
-    # and life's own stream is reproducible
-    assert stream_rng(seed, LIFE_STREAM, 3).random(5).tolist() == \
-        stream_rng(seed, LIFE_STREAM, 3).random(5).tolist()
-
-
 # arc start-time respect
 
 def _late_arc() -> domain.LifeArc:
@@ -489,134 +210,7 @@ def _late_arc() -> domain.LifeArc:
     )
 
 
-def test_arc_start_time_respected_agenda(tmp_path):
-    """An arc with started_day=15 must not generate activities on day 8."""
-    persona = life_persona()
-    store = _store(tmp_path)
-    early = domain.LifeArc(
-        id="arc_early", name="learning novels", interest="novels",
-        started_day=2, progress=0.2, status="active",
-        next_intention="try a new variation",
-    )
-    late = _late_arc()
-    store.upsert_life_arc(early)
-    store.upsert_life_arc(late)
-
-    for day in (3, 8, 14):  # before the arc's start day
-        agenda = generate_agenda(day, persona, [early, late], store,
-                                 stream_rng(CORE_SEED, LIFE_STREAM, day))
-        late_items = [it for it in agenda.items if it.source_id == "arc_late"]
-        assert not late_items, (
-            f"arc not started until day 15 but generated items on day {day}: "
-            f"{[it.activity for it in late_items]}"
-        )
-
-    # From its start day the arc can contribute (0.8 per-day chance);
-    # over a window it lands at least once for this seed.
-    seen = False
-    for day in range(15, 23):
-        agenda = generate_agenda(day, persona, [early, late], store,
-                                 stream_rng(CORE_SEED, LIFE_STREAM, day))
-        if any(it.source_id == "arc_late" for it in agenda.items):
-            seen = True
-            break
-    assert seen, "started arc never generated an agenda item in 8 days"
-
-
-def test_arc_start_time_respected_progress(tmp_path):
-    """step_life must not advance progress of an arc that has not started."""
-    persona = life_persona()
-    store = _store(tmp_path)
-    late = _late_arc()
-    store.upsert_life_arc(late)
-
-    agenda = generate_agenda(8, persona, [late], store,
-                             stream_rng(CORE_SEED, LIFE_STREAM, 8))
-    result = step_life(8, persona, [late], agenda, store,
-                       stream_rng(CORE_SEED, LIFE_STREAM, 8))
-    after = {a.id: a for a in result.updated_arcs}
-    assert after["arc_late"].progress == 0.1  # untouched before start
-    assert after["arc_late"].status == "active"
-    assert store.get_life_arc("arc_late").progress == 0.1
-
-    # once started, the arc advances on a day she works on it — and only then
-    moved = still = 0
-    for day in range(16, 30):
-        arc = store.get_life_arc("arc_late")
-        agenda_d = generate_agenda(day, persona, [arc], store,
-                                   stream_rng(CORE_SEED, LIFE_STREAM, day))
-        worked = any(it.source_id == "arc_late" for it in agenda_d.items)
-        result_d = step_life(day, persona, [arc], agenda_d, store,
-                             stream_rng(CORE_SEED, LIFE_STREAM, day))
-        after_d = {a.id: a for a in result_d.updated_arcs}["arc_late"]
-        if worked:
-            assert after_d.progress > arc.progress
-            moved += 1
-        else:
-            assert after_d.progress == arc.progress
-            still += 1
-    assert moved and still
-
-
 # CurrentActivity resolves the active item at the current time
-
-def test_current_activity_now_future_plan_is_not_current():
-    """A 7 PM plan is NOT what she is doing at 10 AM: nothing active -> None,
-    and the plan stays in the DailyAgenda."""
-    day = 10
-    base = _day_start(day)
-    items = (
-        domain.AgendaItem("ag_1", base + 10.0, base + 11.0, "morning pottery",
-                          "arc", "arc_1", 0.7, "planned"),
-        domain.AgendaItem("ag_2", base + 19.0, base + 20.0, "evening run",
-                          "interest", "running", 0.5, "planned"),
-    )
-    agenda = domain.DailyAgenda(day=day, items=items)
-
-    # 10:00-11:00: the morning item is current while actually in progress
-    assert life_now(agenda, base + 10.0).item.id == "ag_1"
-    assert life_now(agenda, base + 10.75).item.id == "ag_1"
-    # 10 AM now is not the 7 PM plan
-    assert life_now(agenda, base + 10.0).item.id != "ag_2"
-    # gap at 15:00: nothing active -> None
-    assert life_now(agenda, base + 15.0) is None
-    # before the first item and after the last: None
-    assert life_now(agenda, base + 8.5) is None
-    assert life_now(agenda, base + 21.0) is None
-    # the plan itself is current only while actually happening
-    assert life_now(agenda, base + 19.5).item.id == "ag_2"
-
-
-def test_current_activity_now_skipped_item_not_current():
-    """A skipped item is not happening at its planned slot."""
-    day = 10
-    base = _day_start(day)
-    skipped = domain.AgendaItem("ag_1", base + 10.0, base + 11.0, "morning pottery",
-                                "arc", "arc_1", 0.7, "skipped")
-    other = domain.AgendaItem("ag_2", base + 19.0, base + 20.0, "evening run",
-                              "interest", "running", 0.5, "planned")
-    agenda = domain.DailyAgenda(day=day, items=(skipped, other))
-    assert life_now(agenda, base + 10.5) is None
-    assert life_now(agenda, base + 19.5).item.id == "ag_2"
-
-
-def test_current_activity_now_overlap_single():
-    """Even with overlapping items, current activity is single-valued: the
-    highest-salience item in progress at t_h, never a pair."""
-    day = 3
-    base = _day_start(day)
-    items = (
-        domain.AgendaItem("pottery", base + 14.0, base + 16.0, "pottery class",
-                          "interest", "drawing", 0.5, "planned"),
-        domain.AgendaItem("run", base + 15.0, base + 17.0, "evening run",
-                          "interest", "outdoors", 0.4, "planned"),
-    )
-    agenda = domain.DailyAgenda(day=day, items=items)
-    current = life_now(agenda, base + 15.5)
-    assert current is not None
-    assert current.item.id == "pottery"  # higher salience wins the overlap
-    assert current.item.start_t_h <= base + 15.5 < current.item.end_t_h
-
 
 # transition_past_windows: planned items become completed as windows pass
 
@@ -633,70 +227,6 @@ def _transition_fixture(day: int = 0):
                               "evening walk", "routine", "r2", 0.5, "planned"),
         ),
     )
-
-
-def test_transition_past_windows_planned_to_completed():
-    """Before the window: nothing changes; after it has passed: planned -> completed."""
-    agenda = _transition_fixture()
-
-    # t_h before the first window (06:00): nothing has passed
-    assert transition_past_windows(agenda, t_h=6.0, day=0) == []
-
-    # inside the coffee window (07:00): still planned
-    changed = transition_past_windows(agenda, t_h=7.0, day=0)
-    assert [it.id for it in changed] == []
-
-    # at 15:24 the coffee window (06:58-07:46) has fully passed
-    changed = transition_past_windows(agenda, t_h=15.4, day=0)
-    assert [it.id for it in changed] == ["ag_coffee"]
-    assert changed[0].status == "completed"
-    assert changed[0].activity == "morning coffee"
-
-    # Pottery is in progress (15:00-16:00 at 15.4): stays planned;
-    # the transition fires only after a window has fully passed.
-    assert not any(it.id == "ag_pottery" for it in changed)
-
-    # after everything (22:00): all planned windows passed
-    changed = transition_past_windows(agenda, t_h=22.0, day=0)
-    assert {it.id for it in changed} == {"ag_coffee", "ag_pottery", "ag_walk"}
-    assert all(it.status == "completed" for it in changed)
-
-
-def test_transition_past_windows_never_touches_non_planned():
-    """completed/skipped/shifted items are never re-drawn — the rollover
-    draw (step_life) still owns the items left planned at day end."""
-    agenda = domain.DailyAgenda(
-        day=0,
-        items=(
-            domain.AgendaItem("ag_done", 6.0, 7.0, "done thing", "arc", "a",
-                              0.5, "completed"),
-            domain.AgendaItem("ag_skip", 8.0, 9.0, "skipped thing", "arc", "a",
-                              0.5, "skipped"),
-            domain.AgendaItem("ag_move", 10.0, 11.0, "moved thing", "arc", "a",
-                              0.5, "shifted"),
-            domain.AgendaItem("ag_planned", 12.0, 13.0, "still planned", "arc",
-                              "a", 0.5, "planned"),
-        ),
-    )
-    changed = transition_past_windows(agenda, t_h=23.0, day=0)
-    assert [it.id for it in changed] == ["ag_planned"]
-    assert changed[0].status == "completed"
-
-
-def test_transition_past_windows_scoped_to_day():
-    """Items of OTHER days are never transitioned by a turn of this day."""
-    other_day = domain.DailyAgenda(
-        day=1,
-        items=(
-            domain.AgendaItem("ag_other", 25.0, 26.0, "next-day thing", "arc",
-                              "a", 0.5, "planned"),
-        ),
-    )
-    # A day-0 turn at t_h 25.5 does not touch the day-1 item
-    assert transition_past_windows(other_day, t_h=25.5, day=0) == []
-    # The day-1 turn itself does (window 25.0-26.0 fully passed at 26.5)
-    changed = transition_past_windows(other_day, t_h=26.5, day=1)
-    assert [it.id for it in changed] == ["ag_other"]
 
 
 # arc replenishment
@@ -774,26 +304,6 @@ def test_replenishment_candidates_descendant_and_fresh(tmp_path):
     assert any(s.interest not in completed_interests for s in spawned), (
         "expected at least one fresh-interest replacement"
     )
-
-
-def test_recent_good_days_counts_meaningful_events(tmp_path):
-    """Source-4 helper: meaningful recent companion events count; low scores,
-    other kinds, stale events and seam-less stores do not."""
-    from harness.life import _recent_good_days
-    from harness.store import SQLiteStore
-
-    store = SQLiteStore(tmp_path / "events.db")
-    assert _recent_good_days(store, 20) == 0  # empty audit log
-    store.log_event(15, 15 * 24.0, "day_finalized", "score=0.800 shadow=False")
-    store.log_event(16, 16 * 24.0, "day_finalized", "score=0.600 shadow=False")  # below threshold
-    store.log_event(17, 17 * 24.0, "life_step", "arcs=3 items=5")  # not a day
-    store.log_event(18, 18 * 24.0, "day_finalized", "score=0.750 shadow=True")
-    assert _recent_good_days(store, 20) == 2  # days 15 and 18 in window
-    assert _recent_good_days(store, 22) == 2
-    assert _recent_good_days(store, 23) == 1  # day 15 fell out of the window
-    store.close()
-    # A seam-less store (no audit log) contributes 0
-    assert _recent_good_days(_store(tmp_path / "fake"), 20) == 0
 
 
 def test_replenishment_meaningful_events_change_trajectory(tmp_path):

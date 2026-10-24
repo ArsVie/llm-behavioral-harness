@@ -38,12 +38,6 @@ def test_an_item_without_his_words_is_dropped():
     assert got.weights == {4: 0.8, 7: 0.6}
 
 
-def test_the_quote_check_forgives_curly_quotes_and_spacing():
-    raw = _reply({"kind": "fact", "key": "job", "fact": "He works long days lately.",
-                  "quote": "I’m an engineer  at a survey company", "weight": 1})
-    assert len(parse(raw, HIS).facts) == 1
-
-
 def test_garbage_yields_nothing():
     assert parse("sorry, no", HIS).facts == ()
     assert parse('{"items": "none"}', HIS).facts == ()

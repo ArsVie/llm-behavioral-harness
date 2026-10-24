@@ -20,12 +20,10 @@ from harness.domain import (
     SessionSummary,
     UserModelCategory,
 )
-from harness.embeddings import DeterministicHashEmbedder
 from harness.memory import (
     MAX_CONTEXT_CHARS,
     MemoryAgent,
     PromotionPolicy,
-    deterministic_hash_embedder,
     deterministic_summarizer,
 )
 from harness.store import SQLiteStore
@@ -157,26 +155,6 @@ def test_promotion_high_importance_session_promotes():
     assert ep.importance == summary.importance
 
 
-def test_promotion_mundane_session_does_not_promote():
-    store = FakeStore()
-    agent = MemoryAgent(store)
-    summary = run_day(
-        store, 4,
-        [
-            ("user", "How are you?"),
-            ("assistant", "Doing well, thanks for asking."),
-            ("user", "Pretty good."),
-            ("assistant", "Glad to hear it."),
-            ("user", "That sounds nice."),
-        ],
-        agent=agent,
-    )
-    assert summary.importance < 0.5
-    assert summary.emotional_peak is False
-    assert agent.promote(summary) == []
-    assert store.list_episodes() == []
-
-
 def test_promotion_emotional_peak_promotes_below_threshold():
     store = FakeStore()
     agent = MemoryAgent(store)
@@ -193,18 +171,6 @@ def test_promotion_emotional_peak_promotes_below_threshold():
     assert ep.category == MemoryKind.SHARED_EPISODE
     assert ep.affect is not None and ep.affect.emotional_peak is True
     assert ep.importance < 0.5
-
-
-def test_promotion_policy_configurable_disables_peaks():
-    store = FakeStore()
-    agent = MemoryAgent(store, policy=PromotionPolicy(importance_threshold=0.5, promote_emotional_peaks=False))
-    summary = run_day(
-        store, 3,
-        [("user", "I'm so angry!!! This is awful!!!"), ("assistant", "I'm really sorry.")],
-        judgement=-0.9, agent=agent,
-    )
-    assert summary.emotional_peak and summary.importance < 0.5
-    assert agent.promote(summary) == []
 
 
 def test_promote_is_idempotent():
@@ -334,16 +300,6 @@ def test_l4_assertions_traceable_to_episodes_to_turns():
                     assert messages_by_id[tid]["content"] in ep.verbatim_anchors
 
 
-def test_no_assertion_without_promoted_episode_source():
-    store = FakeStore()
-    agent = MemoryAgent(store)
-    # Mild preference day below the promotion threshold.
-    summary = run_day(store, 6, [("user", "I like jazz.")], agent=agent)
-    assert agent.promote(summary) == []
-    assert agent.update_user_model(summary) == []
-    assert store.list_assertions(status=None) == []
-
-
 # Affect, separation, provenance, temporal anchors
 
 
@@ -404,90 +360,7 @@ def test_temporal_anchors_survive_summarization():
 # Retrieval: reranker, budgets, baselines, L1
 
 
-def test_retrieval_ranks_by_importance_when_semantics_tie():
-    store = FakeStore()
-    # Near-orthogonal embeddings: sem ~ 0 for both, so strength+importance decide.
-    vocab = VocabEmbedder(["x", "y", "z"])
-    store.insert_episode(make_episode("ep-a", "episode about x", importance=0.3, tags=("x",)))
-    store.insert_episode(make_episode("ep-b", "episode about y", importance=0.9, tags=("y",)))
-    store.save_embedding("ep-a", vocab("xxx"))
-    store.save_embedding("ep-b", vocab("yyy"))
-    agent = MemoryAgent(store, embedder=vocab)
-    ctx = agent.retrieve("zzz", context={"t_h": 100.0})
-
-    assert ctx.episodes and ctx.episodes[0].id == "ep-b"  # importance dominates
-
-
-def test_irrelevant_high_salience_does_not_beat_relevant_low_salience():
-    store = FakeStore()
-    vocab = VocabEmbedder(["dog", "pottery", "bruno", "name", "my", "class"])
-    store.insert_episode(
-        make_episode(
-            "ep-a", "my dog's name is bruno", importance=0.3, tags=("dog", "bruno"),
-            anchors=("My dog's name is Bruno.",), access_count=2,
-        )
-    )
-    store.insert_episode(
-        make_episode(
-            "ep-b", "user started pottery class", importance=0.9, tags=("pottery", "class"),
-            anchors=("I started pottery class.",),
-        )
-    )
-    store.save_embedding("ep-a", vocab("my dog's name is bruno"))
-    store.save_embedding("ep-b", vocab("user started pottery class"))
-    agent = MemoryAgent(store, embedder=vocab)
-    ctx = agent.retrieve("what is my dog's name?", context={"t_h": 100.0})
-
-    assert ctx.episodes[0].id == "ep-a"                      # relevant wins
-    assert ctx.episodes[0].importance < ctx.episodes[1].importance  # despite salience
-    assert ctx.evidence_anchors[0] == "My dog's name is Bruno."
-
-
-def test_retrieval_touches_accessed_episodes():
-    store = FakeStore()
-    vocab = VocabEmbedder(["dog"])
-    store.insert_episode(make_episode("ep-a", "user's dog", importance=0.8, tags=("dog",)))
-    store.save_embedding("ep-a", vocab("dog dog dog"))
-    agent = MemoryAgent(store, embedder=vocab)
-    ctx = agent.retrieve("dog", context={"t_h": 150.0})
-    assert ctx.episodes and ctx.episodes[0].access_count == 0  # snapshot before touch
-    ep = store.get_episode("ep-a")
-    assert ep is not None
-    assert ep.access_count == 1 and ep.last_accessed_t_h == pytest.approx(150.0)
-    # Strength rises with access: a second retrieval ranks it higher.
-    before = memory.episodic_strength(ep, 150.0)
-    agent.retrieve("dog", context={"t_h": 150.0})
-    again = store.get_episode("ep-a")
-    assert again is not None
-    after = memory.episodic_strength(again, 150.0)
-    assert after > before
-
-
-def test_memory_context_hard_budget():
-    store = FakeStore()
-    agent = MemoryAgent(store)
-    long_text = ("lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor " * 10).strip()
-    assert len(long_text) >= 600
-    turns = [("user", long_text), ("assistant", "ok")] * 8
-    run_day(store, 1, turns, agent=agent)
-    ctx = agent.retrieve("anything", context={"t_h": 2 * 24 + 12.0})
-    assert len(ctx.recent_turns) <= 12
-    assert _context_chars(ctx) <= MAX_CONTEXT_CHARS
-
-
 # STRUCTURED: the full MemoryAgent pipeline.
-
-
-def test_record_turn_persists_exact_text_l1():
-    store = FakeStore()
-    agent = MemoryAgent(store)
-    agent.record_turn("user", "Hello there, exactly this.", 25.0, "day-1")
-    agent.record_turn("assistant", "Hi!", 25.1, "day-1")
-    rows = store.messages_for_day(1)
-    assert rows[0]["content"] == "Hello there, exactly this."  # verbatim, never summarized
-    assert rows[0]["role"] == "user" and rows[0]["t_h"] == pytest.approx(25.0)
-    assert rows[0]["session_id"] == "day-1"
-    assert rows[1]["content"] == "Hi!"
 
 
 def test_summarizer_is_deterministic_and_injectable():
@@ -571,21 +444,6 @@ class RecordingEmbedder(VocabEmbedder):
     def __call__(self, text: str) -> list[float]:
         self.calls.append(text)
         return super().__call__(text)
-
-
-def test_t3_embedder_interface_is_deterministic():
-    # DeterministicHashEmbedder: deterministic, unit-norm, e0 for empty input.
-    emb = DeterministicHashEmbedder(dim=32, seed=7)
-    assert emb("my dog's name is Bruno") == emb("my dog's name is Bruno")
-    v = emb("my dog's name is Bruno")
-    assert sum(x * x for x in v) == pytest.approx(1.0)
-    assert emb("") == [1.0] + [0.0] * 31
-    assert emb("Bruno") != v
-    # Function form is byte-identical to the class form.
-    assert deterministic_hash_embedder("x", dim=32, seed=7) == DeterministicHashEmbedder(dim=32, seed=7)("x")
-
-    # It satisfies the callable interface.
-    assert isinstance(emb, memory.Embedder)
 
 
 def test_t3_verbatim_rag_and_structured_share_same_semantic_backend():

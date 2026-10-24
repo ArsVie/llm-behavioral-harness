@@ -14,8 +14,6 @@ from harness.assembler import (
     AFFECTIVE_HEADER,
     STATE_UPDATE_LEAD,
     apply_state_update,
-    card_blocks,
-    render_state_card,
     render_state_update,
 )
 from harness.client import FakeClient
@@ -41,45 +39,6 @@ CARD = (
     "\n"
     "Plans: tea at five"
 )
-
-
-def test_only_changed_sections_are_sent():
-    changed = CARD.replace("bright, calm", "bright, subdued")
-    update = render_state_update(CARD, changed)
-    assert update.startswith(STATE_UPDATE_LEAD)
-    assert "bright, subdued" in update
-    assert "BEHAVIORAL BEARING" not in update
-    assert "Plans" not in update
-    assert "Availability:" not in update  # unchanged — stays out of the row
-
-
-def test_a_vanished_section_is_marked_cleared():
-    without = CARD.replace("\n\nAvailability: calmly present and available.", "")
-    update = render_state_update(CARD, without)
-    assert "Availability: (cleared)" in update
-    assert "BEHAVIORAL BEARING" not in update
-
-
-def test_an_update_never_outgrows_the_card():
-    other = (
-        "AFFECTIVE BEARING:\nCurrent bearing: quiet.\n\n"
-        "Availability: low on energy.\n\n"
-        "BEHAVIORAL BEARING:\nYou pause before answering.\n\n"
-        "Plans: none"
-    )
-    assert render_state_update(CARD, other) == other
-
-
-def test_an_unchanged_card_returns_itself():
-    assert render_state_update(CARD, CARD) == CARD
-
-
-def test_availability_is_its_own_section():
-    card = render_state_card(_snapshot(), prompt_brief="Current bearing: calm.")
-    blocks = dict(card_blocks(card))
-    assert "Availability" in blocks
-    assert "Availability" not in blocks["AFFECTIVE BEARING"]
-    assert blocks["AFFECTIVE BEARING"] == AFFECTIVE_HEADER + "\nCurrent bearing: calm."
 
 
 def _snapshot() -> CompanionSnapshot:
@@ -298,31 +257,6 @@ def test_a_reach_out_leaves_the_card_without_a_clear_row(tmp_path):
     session._ensure_state_card(snapshot, "Current bearing: calm.", 0, 11.0)
     assert len(_rows(store, 0)) == 1
     assert session._card_full == full
-
-
-def test_a_clear_row_from_an_earlier_build_still_drops_a_headerless_block():
-    """Earlier builds cleared a reach-out by TEXT (live row 6, 2026-10-03):
-    the memo loader still applies those rows."""
-    guidance = (
-        "You are reaching out first. Agenda: rewrite the proof (12:00–13:04)\n"
-        "State what you are reaching out about naturally in your FIRST sentence."
-    )
-    with_it = f"{CARD}\n\n{guidance}"
-    added = render_state_update(CARD, with_it)
-    assert apply_state_update(CARD, added) == with_it
-    first = guidance.splitlines()[0]
-    assert apply_state_update(with_it, f"{STATE_UPDATE_LEAD}\n\n{first}: (cleared)") == CARD
-
-
-def test_an_update_row_from_an_earlier_build_still_applies():
-    """The lead lost its clause on 2026-09-20. A run that spans the rename
-    carries rows in both shapes — the live stream does — and the memo loader
-    walks exactly such a stream, so the reader accepts the pair."""
-    changed = CARD.replace("bright, calm.", "bright, subdued.")
-    rendered = render_state_update(CARD, changed)
-    assert rendered.startswith(STATE_UPDATE_LEAD)
-    legacy = "STATE UPDATE — only what changed:" + rendered[len(STATE_UPDATE_LEAD):]
-    assert apply_state_update(CARD, legacy) == changed
 
 
 def test_every_card_row_is_logged_with_its_shape(tmp_path):

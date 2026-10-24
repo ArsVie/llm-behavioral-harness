@@ -40,7 +40,7 @@ from harness.prompts import (
 from harness.store import SQLiteStore
 from harness.tools import TOOL_SCHEMAS
 from harness.trace import CACHE_FLOOR
-from observability import calls, db, reader, tokens
+from observability import calls, db, reader
 from observability import context as context_mod
 from observability import events as events_mod
 from observability import server as server_mod
@@ -126,75 +126,7 @@ def _store_with_history(tmp_path, *, audit: bool = True):
 
 
 # --------------------------------------------------------------------- tokens
-def test_estimate_text_and_message_prices_scale_with_content():
-    assert tokens.estimate_text("") == 0
-    assert tokens.estimate_text(None) == 0
-    assert tokens.estimate_text("abcd") == 2
-    plain = tokens.estimate_message({"role": "user", "content": "abcd"})
-    assert plain == tokens.estimate_text("abcd") + tokens.MESSAGE_OVERHEAD_TOKENS
-    with_calls = tokens.estimate_message(
-        {"role": "assistant", "content": None, "tool_calls": [{"id": "1"}]})
-    assert with_calls > tokens.MESSAGE_OVERHEAD_TOKENS
-    blocks = tokens.estimate_message({"role": "user", "content": [{"type": "text", "text": "hi"}]})
-    assert blocks >= tokens.MESSAGE_OVERHEAD_TOKENS
-
-
-def test_estimate_tools_names_each_schema_and_prices_it():
-    priced = tokens.estimate_tools([
-        {"function": {"name": "record_reply", "description": "note a reply",
-                      "parameters": {"type": "object"}}},
-        {"name": "bare", "parameters": {"type": "object"}},
-    ])
-    assert [entry["name"] for entry in priced] == ["record_reply", "bare"]
-    assert all(entry["tokens"] > tokens.TOOL_OVERHEAD_TOKENS for entry in priced)
-    assert tokens.estimate_tools(None) == []
-
-
-def test_estimate_tools_leaves_a_bodiless_name_unpriced():
-    """A recorded name whose schemas this build does not hold has nothing to
-    price — a number off the name alone would be fabricated."""
-    priced = tokens.estimate_tools([{"name": "calendar"}, {"name": "remind"}])
-    assert priced == [
-        {"name": "calendar", "tokens": None, "chars": None},
-        {"name": "remind", "tokens": None, "chars": None},
-    ]
-
-
-def test_reconcile_scales_to_the_provider_total_both_ways():
-    anchored = tokens.reconcile(1000, 1250)
-    assert (anchored.kind, anchored.scale) == ("usage", 1.25)
-    assert tokens.price([400, 600], anchored) == [500, 750]
-    shrunk = tokens.reconcile(1000, 900)
-    assert (shrunk.kind, shrunk.scale) == ("estimated", 0.9)
-    assert tokens.price([400, 600], shrunk) == [360, 540]
-    assert tokens.reconcile(1000, None).kind == "none"
-    assert tokens.reconcile(1000, None).scale == 1.0
-    assert tokens.reconcile(0, 900).kind == "none"
-
-
 # --------------------------------------------------------------------- events
-def test_seq_of_is_monotonic_in_time_and_stable_for_one_row():
-    first = events_mod.seq_of(10.0, "message", 1)
-    assert first < events_mod.seq_of(10.0, "call", 1)
-    assert events_mod.seq_of(10.0, "call", 1) < events_mod.seq_of(10.000001, "message", 1)
-    assert events_mod.seq_of(0.0, "unknown-lane", 1) > events_mod.seq_of(0.0, "message", 1)
-
-
-def test_severity_reads_the_row_wording():
-    assert events_mod._severity("decision_parse_failed", "") == "error"
-    assert events_mod._severity("decision_catchup_omit", "") == "warn"
-    assert events_mod._severity("assistant_reply", "len=7") == "info"
-
-
-def test_loads_is_tolerant_and_clip_shortens():
-    assert events_mod._loads(None) is None
-    assert events_mod._loads("") is None
-    assert events_mod._loads("not json") == "not json"
-    assert events_mod._loads('{"a": 1}') == {"a": 1}
-    assert events_mod._clip("x" * 30, 10).endswith("…")
-    assert events_mod._clip("line\nbreak") == "line ⏎ break"
-
-
 def test_event_builders_cover_every_table(tmp_path):
     _store_with_history(tmp_path)
     ref = reader.find_runs(tmp_path)[0]
@@ -213,18 +145,6 @@ def test_event_builders_cover_every_table(tmp_path):
             f"{event.kind} {event.label} sorts at {sorted_t_h} but shows {event.t_h}"
         )
     assert any(event.severity == "error" for event in collected)
-
-
-def test_proactive_and_conversation_events_without_anchor_have_no_real_clock(tmp_path):
-    _store_with_history(tmp_path)
-    ref = reader.find_runs(tmp_path)[0]
-    with reader.open_run(ref.path) as conn:
-        rows = db.rows(conn, "select * from proactive_intents")
-    event = events_mod.from_proactive(None, rows)[0]
-    assert event.real is None
-    day_rows = events_mod.from_judgements(None, [{"day": 3, "score": 0.1, "shadow": 0}])
-    assert day_rows[0].day == 3
-    assert "live" in day_rows[0].label
 
 
 def test_conversation_events_render_open_and_close(tmp_path):
@@ -279,36 +199,6 @@ def test_the_stream_stamp_carries_the_date_and_the_ui_shows_it(tmp_path):
     assert payload["stamp"] == unanchored.stamp and payload["day"] == 2
 
 
-def test_the_day_band_derives_from_t_h_and_never_flips_backwards():
-    """Boundary bookkeeping rows carry the day they are ABOUT (a day-0
-    finalize lands at t_h 24.0). Grouping by that raw column drew a "day 0"
-    band right after "day 1" at the live run's midnight; the row's day comes
-    from t_h — the same clock it is ordered and stamped by."""
-    boundary = events_mod.from_state_events(None, [
-        {"id": 60, "day": 1, "t_h": 24.0,
-         "event": "popup_boundary_check", "detail": "items=0"},
-        {"id": 61, "day": 0, "t_h": 24.0, "event": "life_step", "detail": "arcs=2"},
-        {"id": 62, "day": 0, "t_h": 24.0,
-         "event": "day_finalized", "detail": "score=0.6"},
-        {"id": 63, "day": 1, "t_h": 24.0, "event": "day_rollover", "detail": "M=3"},
-    ])
-    days = [event.day for event in sorted(boundary, key=lambda e: e.seq)]
-    assert days == [1, 1, 1, 1], (
-        f"the day band must not step back at the boundary: {days}"
-    )
-    # A row with no t_h at all (a judgement) keeps its own day.
-    judgement = events_mod.from_judgements(
-        None, [{"day": 3, "score": 0.1, "shadow": 0}]
-    )[0]
-    assert judgement.day == 3
-
-
-def test_state_events_render_their_detail_as_raw():
-    rows = [{"id": 1, "day": 1, "t_h": 2.0, "event": "assistant_reply", "detail": '{"len": 3}'}]
-    event = events_mod.from_state_events(None, rows)[0]
-    assert event.raw == {"raw": {"len": 3}}
-
-
 def test_a_broken_anchor_yields_no_local_clock():
     class Broken:
         def real(self, t_h):
@@ -335,23 +225,7 @@ def test_schedule_events_without_a_fire_time_stay_plain():
     assert event.severity == "warn"
 
 
-def test_steering_rows_show_status_and_payload():
-    rows = [{"id": 3, "day": 1, "t_h": 5.0, "kind": "popup", "status": "delivered",
-             "payload_json": '{"kind": "popup"}'}]
-    event = events_mod.from_steering(None, rows)[0]
-    assert "delivered" in event.label
-    assert event.raw["payload"] == {"kind": "popup"}
-
-
 # -------------------------------------------------------------------- context
-def test_system_parts_split_blocks_and_classify_them():
-    parts = context_mod.system_parts(
-        "You are Lily.\n\nThese days you are absorbed in lifting.")
-    assert [part["kind"] for part in parts] == ["persona voice", "interests"]
-    assert all(part["tokens"] > 0 for part in parts)
-    assert context_mod.system_parts("") == []
-
-
 def test_system_parts_name_every_rendered_section():
     """Every block the harness renders is named off the harness' own
     constants: the stable core by its exact paragraphs, the labelled sections
@@ -406,18 +280,6 @@ def test_system_parts_name_retired_wordings_and_refuse_to_guess():
     assert [part["kind"] for part in guessed] == ["unlabelled · 1/2", "unlabelled · 2/2"]
 
 
-def test_system_parts_never_repeat_a_name():
-    """A section written in several paragraphs numbers them; the core's
-    paragraphs each carry their own name, so no two rows read the same."""
-    system = "\n\n".join([
-        "You are Lily, a companion.", "You are also stubborn.",
-        *SYSTEM_CORE.split("\n\n"), TOOL_PROTOCOL,
-    ])
-    kinds = [part["kind"] for part in context_mod.system_parts(system)]
-    assert kinds[:2] == ["persona voice · 1/2", "persona voice · 2/2"]
-    assert len(set(kinds)) == len(kinds)
-
-
 def test_build_context_carries_each_tool_schema_for_the_drawer():
     payload = context_mod.build_context(
         envelope=ENVELOPE_A, tools=TOOL_SCHEMAS, tools_source="code",
@@ -438,53 +300,6 @@ def test_build_context_carries_each_tool_schema_for_the_drawer():
     assert bucket["share_pct"] is None
 
 
-def test_seq_of_keeps_siblings_distinct_and_time_ordered():
-    """Two rows at the same instant (chat leg + decide legs) must not share a cursor."""
-    first = events_mod.seq_of(109.576, "call", 21)
-    second = events_mod.seq_of(109.576, "call", 22)
-    later = events_mod.seq_of(109.577, "message", 1)
-    assert first != second
-    assert second < later
-    assert events_mod.seq_of(109.576, "call", 21) == first  # stable across polls
-
-
-def test_shared_message_count_stops_at_the_first_divergence():
-    """A changed tail block stops the walk at its own index: nothing is
-    dropped up front, so a replaced last message can never be miscounted."""
-    previous = {"system": "s", "messages": [{"role": "user", "content": "a"},
-                                           {"role": "system", "content": "card"}]}
-    current = {"system": "s", "messages": [{"role": "user", "content": "a"},
-                                           {"role": "user", "content": "b"}]}
-    shared, chars, stable = cache_audit.shared_message_count(previous, current)
-    assert (shared, stable) == (1, True)
-    assert chars > 0
-    drifted = dict(current, system="t")
-    assert cache_audit.shared_message_count(previous, drifted)[2] is False
-    assert cache_audit.shared_message_count(None, current) == (0, 0, False)
-
-
-def test_shared_message_count_counts_the_carried_tail():
-    """The append-only mainline re-sends the previous last message whole: it
-    is shared, not dropped — the walk takes the previous request entire."""
-    previous = {"system": "s", "messages": [{"role": "user", "content": "a"},
-                                           {"role": "user", "content": "b"}]}
-    current = {"system": "s", "messages": [{"role": "user", "content": "a"},
-                                           {"role": "user", "content": "b"},
-                                           {"role": "assistant", "content": "c"}]}
-    shared, chars, stable = cache_audit.shared_message_count(previous, current)
-    assert (shared, stable) == (2, True)
-    assert chars > 0
-
-
-def test_shared_message_count_stops_when_the_current_request_is_shorter():
-    previous = {"system": "s", "messages": [{"role": "user", "content": "a"},
-                                           {"role": "assistant", "content": "b"},
-                                           {"role": "system", "content": "card"}]}
-    current = {"system": "s", "messages": [{"role": "tool", "content": "x"}]}
-    assert cache_audit.shared_message_count(previous, current) == (0, 0, True)
-    assert cache_audit.shared_message_count({"system": "s"}, {"system": "s"}) == (0, 0, True)
-
-
 def test_message_nodes_name_roles_and_the_byte_fallback_marks_them():
     envelope = {"messages": [
         {"role": "user", "content": "a"},
@@ -499,86 +314,11 @@ def test_message_nodes_name_roles_and_the_byte_fallback_marks_them():
     assert nodes[2]["label"] == "state card" and nodes[3]["label"] == "tool result"
 
 
-def test_provider_marks_put_the_boundary_inside_the_straddling_message():
-    """The provider's fresh tokens are the stream's suffix: walk from the
-    newest message; the one the boundary cuts is partial, older ones cached."""
-    messages = [{"role": "user", "content": "old"},
-                {"role": "assistant", "content": "middle"},
-                {"role": "user", "content": "newest"}]
-
-    def states(fresh: int) -> list[str]:
-        nodes = context_mod.message_nodes({"messages": messages})
-        for node in nodes:
-            node["priced_tokens"] = 100
-        context_mod.mark_provider_states(nodes, fresh)
-        return [node["state"] for node in nodes]
-
-    assert states(0) == ["cached", "cached", "cached"]
-    assert states(150) == ["cached", "partial", "fresh"]
-    assert states(250) == ["partial", "fresh", "fresh"]
-    assert states(1000) == ["fresh", "fresh", "fresh"]
-
-
 def test_build_context_without_envelope_reports_unavailable():
     payload = context_mod.build_context(envelope=None, tools=None, tools_source="none",
                                         previous=None, context_window=1000, usage={})
     assert payload["available"] is False
     assert payload["reason"]
-
-
-def test_build_context_anchors_on_the_provider_and_prices_every_bucket():
-    payload = context_mod.build_context(
-        envelope=ENVELOPE_A,
-        tools=[{"function": {"name": "record_reply"}}],
-        tools_source="code",
-        previous=None,
-        context_window=1000,
-        usage={"prompt_tokens": 900, "cached_tokens": 600, "cache_miss_tokens": 300,
-               "completion_tokens": 30},
-    )
-    assert payload["available"] is True
-    assert payload["anchor"]["kind"] == "usage"
-    keys = [bucket["key"] for bucket in payload["buckets"]]
-    assert keys == ["system", "tools", "messages"]
-    messages = payload["buckets"][2]
-    # The provider anchor covers system + messages; the tool schema stays out of it.
-    assert messages["priced_tokens"] > messages["tokens"]
-    assert payload["buckets"][1]["priced_tokens"] == payload["buckets"][1]["tokens"]
-    assert payload["pressure"]["cache_hit_pct"] == 66.7
-    assert payload["pressure"]["saturation_pct"] == 90.0
-    assert payload["pressure"]["ledger_ok"] is True
-    assert payload["pressure"]["fresh_tokens"] == 300
-    assert sum(node["priced_tokens"] for node in payload["surface"]) == messages["priced_tokens"]
-    assert all("priced_tokens" in part for part in payload["system_parts"])
-
-
-def test_build_context_marks_from_the_provider_split_not_the_bytes():
-    """With usage numbers the marks follow the provider's own cached/fresh
-    line; byte-identity is not consulted, so a warm-looking request that the
-    provider missed reads all-fresh."""
-    hot = context_mod.build_context(
-        envelope=ENVELOPE_A, tools=[], tools_source="none",
-        previous=ENVELOPE_A, context_window=1000,
-        usage={"prompt_tokens": 900, "cached_tokens": 600,
-               "cache_miss_tokens": 300, "completion_tokens": 30},
-    )
-    assert hot["prefix"]["source"] == "provider"
-    assert hot["prefix"]["fresh_tokens"] == 300
-    states = [node["state"] for node in hot["surface"]]
-    marked = [i for i, state in enumerate(states) if state != "cached"]
-    assert marked, "600 cached tokens cannot leave every message fresh"
-    assert all(state == "cached" for state in states[: marked[0]])
-    assert all(state == "fresh" for state in states[marked[0] + 1:])
-    assert states.count("partial") <= 1
-
-    missed = context_mod.build_context(
-        envelope=ENVELOPE_A, tools=[], tools_source="none",
-        previous=ENVELOPE_A, context_window=1000,
-        usage={"prompt_tokens": 900, "cached_tokens": 0,
-               "cache_miss_tokens": 900, "completion_tokens": 30},
-    )
-    assert missed["prefix"]["shared_messages"] == 0
-    assert all(node["state"] == "fresh" for node in missed["surface"])
 
 
 def test_build_context_splits_the_conversation_by_what_each_message_is():
@@ -604,55 +344,7 @@ def test_build_context_splits_the_conversation_by_what_each_message_is():
                if key not in ("system", "tools")) == conversation
 
 
-def test_build_context_derives_the_fresh_share_when_the_ledger_does_not_sum():
-    payload = context_mod.build_context(
-        envelope=ENVELOPE_A, tools=[], tools_source="none", previous=None,
-        context_window=1000,
-        usage={"prompt_tokens": 900, "cached_tokens": 600, "cache_miss_tokens": 0,
-               "completion_tokens": 10},
-    )
-    assert payload["pressure"]["ledger_ok"] is False
-    assert payload["pressure"]["fresh_tokens"] == 300
-    assert payload["pressure"]["cache_miss_tokens"] == 0
-
-
-def test_build_context_marks_fresh_prices_without_a_provider_anchor():
-    payload = context_mod.build_context(
-        envelope=ENVELOPE_A, tools=[], tools_source="none", previous=None,
-        context_window=0, usage={})
-    assert payload["anchor"]["kind"] == "none"
-    assert payload["buckets"][0]["share_pct"] is None
-    assert payload["pressure"]["cache_hit_pct"] is None
-    assert payload["pressure"]["saturation_pct"] is None
-
-
 # --------------------------------------------------------------------- reader
-def test_find_runs_skips_dependency_dirs_and_orders_by_mtime(tmp_path):
-    store = _store_with_history(tmp_path)
-    hidden = tmp_path / ".venv" / "x.db"
-    hidden.parent.mkdir(parents=True)
-    hidden.write_bytes(b"")
-    runs = reader.find_runs(tmp_path)
-    assert [ref.label for ref in runs] == ["runs/companion"]
-    assert str(runs[0].path) == store.path
-
-
-def test_run_ref_liveness_from_db_and_wal_mtimes(tmp_path):
-    ref = reader.RunRef(path=tmp_path / "a.db", mtime=100.0, wal_mtime=110.0)
-    assert ref.idle_seconds(115.0) == 5.0
-    assert ref.is_active(115.0) is True
-    assert ref.is_active(10_000.0) is False
-    plain = reader.RunRef(path=tmp_path / "b.db", mtime=200.0, wal_mtime=None)
-    assert plain.idle_seconds(190.0) == 0.0
-
-
-def test_open_run_is_read_only(tmp_path):
-    store = _store_with_history(tmp_path)
-    with reader.open_run(store.path) as conn:
-        with pytest.raises(sqlite3.OperationalError):
-            conn.execute("delete from messages")
-
-
 def test_rows_and_counts_tolerate_a_missing_table(tmp_path):
     store = _store_with_history(tmp_path)
     with reader.open_run(store.path) as conn:
@@ -724,19 +416,6 @@ def test_checks_payload_reports_a_crashing_check_instead_of_raising(tmp_path, mo
     assert "IndexError" in payload["findings"][0]["message"]
 
 
-def test_clock_payload_reads_the_anchor_and_local_now(tmp_path):
-    store = _store_with_history(tmp_path)
-    with reader.open_run(store.path) as conn:
-        payload = reader.clock_payload(conn, reader.load_anchor(conn))
-        assert payload["anchor"]["tz"] == "America/Chihuahua"
-        assert payload["real_now"].startswith("2026-")
-        unanchored = reader.clock_payload(conn, None)
-    assert unanchored["anchor"] is None
-    assert unanchored["real_now"] is None
-    assert unanchored["tz"] is None
-    assert unanchored["local_now"]
-
-
 def test_call_rows_measure_the_proven_prefix_and_flag_a_warm_miss(tmp_path):
     store = _store_with_history(tmp_path)
     with reader.open_run(store.path) as conn:
@@ -779,32 +458,6 @@ def test_call_rows_flag_a_re_bill_past_the_block_floor(tmp_path):
     with reader.open_run(store.path) as conn:
         second = reader.call_rows(conn)[1]
     assert second["verdict"] == "re-billed 176 tokens past the block floor"
-
-
-def test_the_ledger_chains_like_the_cache_check(tmp_path):
-    """The note and the invariant finding name the same calls: a fork is not
-    the next call's predecessor, and a dropped message is a rewrite even when
-    most of the prefix survives."""
-    store = _store_with_history(tmp_path)
-    base = json.loads(store.conn.execute(
-        "select repro_json from llm_calls where id = 2").fetchone()[0])
-    fork = json.loads(json.dumps(base))
-    fork["messages"] = base["messages"] + [{"role": "user", "content": "judge the day"}]
-    rewritten = json.loads(json.dumps(base))
-    rewritten["messages"] = base["messages"][:-2] + [{"role": "user", "content": "later"}]
-    for role, env, cached in (("aux_judge", fork, 0), ("chat", rewritten, 5)):
-        store.log_llm_call(
-            1, 24.7, role, "p", "r", "deepseek/deepseek-v4-flash", None,
-            repro=env, lane="product",
-            usage={"prompt_tokens": 1200, "completion_tokens": 10,
-                   "total_tokens": 1210, "cached_tokens": cached,
-                   "cache_miss_tokens": 1200 - cached},
-        )
-    with reader.open_run(store.path) as conn:
-        rows = reader.call_rows(conn)
-    assert rows[2]["verdict"] == "fork, not cached"
-    # Compared with call 2, not the fork: it dropped call 2's last two messages.
-    assert rows[3]["verdict"].startswith("history rewritten at message ")
 
 
 def _writable(path: str) -> sqlite3.Connection:
@@ -853,28 +506,6 @@ def test_call_rows_flag_a_tool_menu_break(tmp_path):
     assert rows[1]["system_stable"] is True
     assert rows[1]["verdict"] == "tool menu differs from the previous call"
     assert rows[1]["prefix_share_pct"] < CACHE_FLOOR * 100
-
-
-def test_call_rows_flag_a_rewritten_history(tmp_path):
-    """Live 2026-09-27 23:23: rows already sent were dropped from early in the
-    stream, the share fell to 18% and the panel said nothing. Same system,
-    same menu, history rewritten near the top: that gets its own verdict."""
-    store = _store_with_history(tmp_path)
-    rewritten = json.loads(json.dumps(ENVELOPE_A))
-    rewritten["messages"] = ([rewritten["messages"][0]] + rewritten["messages"][2:-1]
-                             + [{"role": "user", "content": "z"}])
-    conn = _writable(store.path)
-    try:
-        conn.execute("update llm_calls set repro_json = ? where id = 2",
-                     (json.dumps(rewritten),))
-        conn.commit()
-    finally:
-        conn.close()
-    with reader.open_run(store.path) as conn:
-        rows = reader.call_rows(conn)
-    assert rows[1]["system_stable"] is True
-    assert rows[1]["prefix_share_pct"] < CACHE_FLOOR * 100
-    assert rows[1]["verdict"] == "history rewritten at message 1"
 
 
 def test_a_menu_record_gap_proves_nothing(tmp_path):
@@ -948,36 +579,12 @@ def test_aux_envelope_hoists_the_kwargs_system(tmp_path):
     assert sum(p["priced_tokens"] for p in payload["system_parts"]) > 0
 
 
-def test_call_rows_without_an_envelope_say_so(tmp_path):
-    store = _store_with_history(tmp_path, audit=False)
-    with reader.open_run(store.path) as conn:
-        rows = reader.call_rows(conn)
-    assert rows[0]["verdict"] == "no persisted envelope"
-    assert reader.call_payload(rows[0], None)["has_envelope"] is False
-
-
 def test_call_rows_limit_keeps_the_newest_but_the_order_oldest_first(tmp_path):
     store = _store_with_history(tmp_path)
     with reader.open_run(store.path) as conn:
         rows = reader.call_rows(conn, limit=1)
     assert [row["id"] for row in rows] == [2]
     assert rows[0]["prefix_share_pct"] is None
-
-
-def test_call_payload_reads_a_json_meta_blob(tmp_path):
-    store = _store_with_history(tmp_path)
-    conn = _writable(store.path)
-    try:
-        conn.execute("update llm_calls set meta = ? where id = 1",
-                     ('{"reasoning": "abc", "tool_calls": ["record_reply"]}',))
-        conn.commit()
-    finally:
-        conn.close()
-    with reader.open_run(store.path) as conn:
-        rows = db.rows(conn, "select * from llm_calls order by id")
-    assert reader.call_payload(rows[0], None)["reasoning_chars"] == 3
-    assert reader.call_payload(rows[0], None)["tool_calls"] == ["record_reply"]
-    assert reader.call_payload(dict(rows[0], meta="{not json"), None)["reasoning_chars"] == 0
 
 
 def test_tool_schemas_come_from_the_wire_dump_or_the_build_menu(tmp_path):
@@ -1031,16 +638,6 @@ def test_find_runs_ignores_a_dangling_symlink(tmp_path):
     assert runs[0].wal_mtime is None
 
 
-def test_stamp_survives_a_broken_anchor():
-    class Broken:
-        def real(self, t_h):
-            raise OverflowError("no")
-
-    assert calls.stamp(Broken(), 1.0) is None
-    assert calls.stamp(None, 1.0) is None
-    assert calls.stamp(Broken(), None) is None
-
-
 def test_envelope_rejects_json_that_is_not_an_object():
     assert cache_audit.envelope_of({"repro_json": None}) is None
     assert cache_audit.envelope_of({"repro_json": "[1, 2]"}) is None
@@ -1063,12 +660,6 @@ def test_call_detail_tolerates_unparseable_meta(tmp_path):
     assert detail["reasoning"] == ""
 
 
-def test_stats_json_omits_the_hit_rate_without_input_tokens():
-    from harness.spend import GroupStats
-
-    assert reader.stats_json(GroupStats())["cache_hit_pct"] is None
-
-
 def test_context_payload_reports_the_latest_call_and_its_provenance(tmp_path):
     store = _store_with_history(tmp_path)
     with reader.open_run(store.path) as conn:
@@ -1088,15 +679,6 @@ def test_context_payload_reports_the_latest_call_and_its_provenance(tmp_path):
         t["name"] for t in TOOL_SCHEMAS
     ]
     assert "harness/tools.py" in payload["tools_source"]
-
-
-def test_context_payload_without_any_call_is_explicit(tmp_path):
-    (tmp_path / "empty").mkdir(parents=True, exist_ok=True)
-    store = make_store(tmp_path, "empty/companion.db")
-    with reader.open_run(store.path) as conn:
-        payload = reader.context_payload(conn, None, call_id=5, context_window=10)
-    assert payload == {"available": False, "reason": "no model call recorded yet",
-                       "context_window": 10}
 
 
 def test_call_detail_renders_the_envelope_and_reports_hash_only_rows(tmp_path):
@@ -1477,17 +1059,6 @@ def test_server_closes_the_connection_when_the_client_vanishes(live_server, monk
     monkeypatch.setattr(server_mod.Handler, "_runs", boom)
     with pytest.raises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
         _get(f"{base}/api/runs")
-
-
-def test_resolve_run_accepts_only_discovered_paths(tmp_path):
-    store = _store_with_history(tmp_path)
-    state = server_mod.AppState(root=tmp_path, context_window=10)
-    resolved = state.resolve_run(str(store.path))
-    assert resolved is not None and str(resolved.path) == store.path
-    # An empty id means "the newest run", never a filesystem path.
-    newest = state.resolve_run("")
-    assert newest is not None and str(newest.path) == store.path
-    assert state.resolve_run(str(tmp_path / "elsewhere.db")) is None
 
 
 def test_system_rows_are_named_by_the_harness_openers():

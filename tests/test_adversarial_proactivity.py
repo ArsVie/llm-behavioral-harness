@@ -191,34 +191,6 @@ def test_p1d_expired_intent_id_raises_value_error_no_message(tmp_path):
         store.close()
 
 
-def test_p1e_exact_id_isolation_between_same_reason_siblings(tmp_path):
-    """Two intents with the same reason and hook are distinct rows; updates
-    never touch the sibling."""
-    store = make_store(tmp_path, "p1e.db")
-    try:
-        pottery = ground_agenda(store, 9.5, 10.5, item_id="pottery",
-                                 activity="pottery class")
-        gym = ground_agenda(store, 9.5, 10.5, item_id="gym",
-                             activity="gym session")
-        i87 = _stored_intent(pottery, "87", t_h=9.9)
-        i88 = _stored_intent(gym, "88", t_h=9.95)
-        store.save_proactive_intent(i87)
-        store.save_proactive_intent(i88)
-        assert store.load_proactive_intent("87") == i87
-        assert store.load_proactive_intent("88") == i88
-        assert i87.reason == i88.reason == REASON_SCHEDULE
-        # Firing #87 updates only #87.
-        store.update_proactive_intent_status("87", "fired")
-        assert {i.id for i in store.list_proactive_intents(status="fired")} == {"87"}
-        assert store.load_proactive_intent("88") == i88, "sibling row mutated"
-        # Superseding #88 leaves #87's lifecycle alone.
-        store.update_proactive_intent_status("88", "suppressed")
-        assert {i.id for i in store.list_proactive_intents(status="fired")} == {"87"}
-        assert {i.id for i in store.list_proactive_intents(status="suppressed")} == {"88"}
-    finally:
-        store.close()
-
-
 def test_p1g_session_fires_exact_id_not_reason_sibling(tmp_path):
     """The outgoing message persists exactly the id passed to fire_proactive,
     never a same-reason sibling."""

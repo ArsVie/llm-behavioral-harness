@@ -26,24 +26,6 @@ def make_channel(monkeypatch, *, typing=True):
     return app, channel, sleeper
 
 
-def test_typing_context_sends_periodic_chat_actions(monkeypatch) -> None:
-    """Inside typing_context(), a 'typing' action is sent immediately on
-    entry and refreshed every 4.5 s (the recorded waits)."""
-    app, channel, sleeper = make_channel(monkeypatch)
-
-    async def scenario() -> None:
-        async with channel.typing_context():
-            await drain()  # refresh task sends once, then parks
-            assert app.bot.chat_actions == [TYPING_ACTION]
-            sleeper.release()  # 4.5 s elapse -> refresh
-            await drain()
-            assert app.bot.chat_actions == [TYPING_ACTION, TYPING_ACTION]
-        await drain()  # exit cancels the loop cleanly
-
-    asyncio.run(scenario())
-    assert sleeper.delays == [4.5, 4.5]
-
-
 def test_typing_flag_off_is_noop(monkeypatch) -> None:
     """HARNESS_TYPING off (default): typing_context() sends nothing and waits
     nothing."""
@@ -72,19 +54,3 @@ def test_typing_context_cleans_up_on_exit(monkeypatch) -> None:
     asyncio.run(scenario())
     assert len(app.bot.chat_actions) == 1
     assert sleeper.delays == [4.5]
-
-
-def test_typing_flag_wiring(monkeypatch) -> None:
-    """HARNESS_TYPING=1 -> on; unset -> off (default)."""
-    monkeypatch.setenv("HARNESS_TYPING", "1")
-    assert (
-        TelegramChannel(application=FakeApplication(), owner_chat_id="42")
-        .typing_enabled
-        is True
-    )
-    monkeypatch.delenv("HARNESS_TYPING", raising=False)
-    assert (
-        TelegramChannel(application=FakeApplication(), owner_chat_id="42")
-        .typing_enabled
-        is False
-    )

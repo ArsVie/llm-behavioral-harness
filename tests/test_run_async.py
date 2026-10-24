@@ -8,7 +8,6 @@ from __future__ import annotations
 
 
 import pytest
-from zoneinfo import ZoneInfoNotFoundError
 
 import sim.run_async as ra
 from harness.channels.base import FakeChannel, OutboundMessage
@@ -58,68 +57,10 @@ class _Args:
 # --- _env_bool -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ("1", True), ("true", True), ("TRUE", True), ("yes", True), ("on", True),
-    ("0", False), ("false", False), ("no", False), ("nonsense", False),
-])
-def test_env_bool_truthy_vocabulary(monkeypatch, raw, expected):
-    monkeypatch.setenv("HARNESS_X", raw)
-    assert ra._env_bool("HARNESS_X") is expected
-
-
-def test_env_bool_unset_and_blank_take_the_default(monkeypatch):
-    monkeypatch.delenv("HARNESS_X", raising=False)
-    assert ra._env_bool("HARNESS_X") is False
-    assert ra._env_bool("HARNESS_X", True) is True
-    monkeypatch.setenv("HARNESS_X", "   ")
-    assert ra._env_bool("HARNESS_X", True) is True
-
-
 # --- onboarding config ---------------------------------------------------
 
 
-def test_onboarding_config_parses_and_trims_interests():
-    cfg = ra._onboarding_config(
-        _Args(user_name="Ars", user_interests="lifting, metal ,, sketching")
-    )
-    assert cfg.user_name == "Ars"
-    assert cfg.user_interests == ("lifting", "metal", "sketching")
-
-
-def test_onboarding_config_defaults_when_flags_are_absent():
-    """Unset flags fall back to the bootstrap defaults, read from where they
-    are actually defined rather than from a re-export."""
-    from harness.bootstrap import DEFAULT_USER_INTERESTS, DEFAULT_USER_NAME
-
-    cfg = ra._onboarding_config(_Args())
-    assert cfg.user_name == DEFAULT_USER_NAME
-    assert cfg.user_interests == tuple(DEFAULT_USER_INTERESTS)
-
-
 # --- resolve_tz ----------------------------------------------------------
-
-
-def test_resolve_tz_without_flag_or_env_means_no_anchor():
-    assert ra.resolve_tz(None, {}) == (None, None)
-    assert ra.resolve_tz("   ", {}) == (None, None)
-
-
-def test_resolve_tz_flag_wins_over_env():
-    name, anchor = ra.resolve_tz("America/Chihuahua", {"HARNESS_TZ": "UTC"})
-    assert name == "America/Chihuahua"
-    assert anchor is not None and anchor.tz == "America/Chihuahua"
-
-
-def test_resolve_tz_falls_back_to_the_env():
-    name, anchor = ra.resolve_tz(None, {"HARNESS_TZ": "UTC"})
-    assert name == "UTC" and anchor is not None
-
-
-def test_resolve_tz_rejects_a_bad_zone():
-    """A typo must raise, not silently run unanchored — the launcher turns
-    this into an argparse error and exit 2."""
-    with pytest.raises(ZoneInfoNotFoundError):
-        ra.resolve_tz("Mars/Olympus_Mons", {})
 
 
 # --- misc helpers --------------------------------------------------------

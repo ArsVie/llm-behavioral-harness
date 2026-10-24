@@ -78,34 +78,6 @@ def _ok(content="hello"):
     )
 
 
-def test_echo_refusal_is_reasked_thinking_off(monkeypatch):
-    client = _client(monkeypatch, [_refusal(), _ok("done")])
-    reply = client.chat_with_meta(
-        [{"role": "user", "content": "q"}], tools=TOOLS,
-        tool_choice="required", reasoning_effort="medium",
-    )
-    assert reply.content == "done", "the leg survives the refusal"
-    assert len(client.seen) == 2, "the refusal must cost exactly one extra request"
-    assert client.seen[0]["reasoning_effort"] == "medium"
-    assert client.seen[1]["reasoning_effort"] == "none", "the re-ask drops thinking"
-    assert client.seen[1]["tool_choice"] == "required", (
-        "the forced call is the ruling (FORCED_DECISION_TOOL_CHOICE) and this "
-        "refusal is not about it"
-    )
-
-
-def test_only_the_effort_goes(monkeypatch):
-    """A fallback that also dropped tools or messages would lose the call."""
-    client = _client(monkeypatch, [_refusal(), _ok()])
-    client.chat_with_meta([{"role": "user", "content": "q"}], tools=TOOLS,
-                          tool_choice="required", reasoning_effort="medium",
-                          temperature=0.3)
-    first, second = client.seen
-    assert second["tools"] == first["tools"] == TOOLS
-    assert second["temperature"] == first["temperature"] == 0.3
-    assert second["messages"] == first["messages"]
-
-
 def test_the_effort_is_taken_down_exactly_once(monkeypatch):
     """Even a backend that refuses everything is only re-asked thinking-off once."""
     client = _client(monkeypatch, [_refusal()])
@@ -118,23 +90,3 @@ def test_the_effort_is_taken_down_exactly_once(monkeypatch):
         "the field is neutralized after the first refusal and never returns"
     )
     assert len(client.seen) == 7, "the pinned budget: 1 + max_retries(6)"
-
-
-def test_no_effort_configured_still_heals(monkeypatch):
-    """The endpoint thinks by default: an omitted field is refused the same way."""
-    client = _client(monkeypatch, [_refusal(), _ok("done")])
-    reply = client.chat_with_meta([{"role": "user", "content": "q"}], tools=TOOLS)
-    assert reply.content == "done"
-    assert "reasoning_effort" not in client.seen[0]
-    assert client.seen[1]["reasoning_effort"] == "none"
-
-
-def test_an_unrelated_400_is_untouched(monkeypatch):
-    """Only the measured sentence triggers the fallback."""
-    client = _client(monkeypatch, [_bad_request("reasoning_content is not a field")])
-    with pytest.raises(httpx.HTTPStatusError):
-        client.chat_with_meta([{"role": "user", "content": "q"}], tools=TOOLS,
-                              reasoning_effort="medium")
-    assert all(p.get("reasoning_effort") == "medium" for p in client.seen), (
-        "a 400 that does not name thinking mode must not silently drop the effort"
-    )

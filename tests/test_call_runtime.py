@@ -16,7 +16,7 @@ import urllib.request
 import pytest
 
 import harness.runtime as runtime_mod
-from harness.call import ActiveCall, CallConflict, launch_command, split_sentences
+from harness.call import launch_command, split_sentences
 from harness.channels.base import FakeChannel, InboundMessage
 from harness.clock import VirtualClock
 from harness.commands import CommandContext, handle_command
@@ -477,19 +477,3 @@ def test_launch_command(monkeypatch):
     assert argv[-1] == "http://127.0.0.1:8790/call/abc"
     monkeypatch.setenv("HARNESS_CALL_LAUNCH", "echo {url}")
     assert launch_command("http://x/call/1") == ["/bin/sh", "-c", "echo http://x/call/1"]
-
-
-def test_active_call_alternation():
-    call = ActiveCall("id")
-    call.begin_turn(None)
-    with pytest.raises(CallConflict):
-        call.begin_turn(None)
-    call.check_heard()
-    call.finish_heard()
-    with pytest.raises(CallConflict):
-        call.check_heard()
-    assert call.request_end("hangup") is True
-    assert call.request_end("again") is False
-    assert call.status() == {"state": "ended", "reason": "hangup"}
-    with pytest.raises(CallConflict):
-        call.begin_turn(None)

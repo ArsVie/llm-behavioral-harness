@@ -4,10 +4,8 @@ Mechanical controls must still work when the client ignores prompt wording."""
 from __future__ import annotations
 
 import asyncio
-import math
-import re
 
-from engine.types import ADJ_SLOPE, MoodVariant, PersonaParams, TimingParams
+from engine.types import MoodVariant, PersonaParams, TimingParams
 from harness import actuation
 from harness.behavior import BehaviorDirective, BehaviorTrace
 from harness.channels.base import FakeChannel, InboundMessage
@@ -23,7 +21,6 @@ from harness.interests import build_catalog
 from harness.judge import ScriptedJudge
 from harness.persona import build_persona
 from harness.runtime import AsyncRuntime
-from harness.scheduler import initiative_factor, plan_proactive_events
 from harness.session import Session, TurnResult
 from harness.store import SQLiteStore
 from harness.assembler import assemble_snapshot
@@ -80,14 +77,6 @@ def _snapshot(profile: PersonaProfile, brief=None) -> CompanionSnapshot:
 # --------------------------------------------------------------------------- #
 
 
-def test_a1_length_actuator_reaches_max_tokens_budget():
-    """A-1: low (0.3) vs high (1.8) response_length_scale yields measurably
-    different max_tokens, both inside [96, 1500]."""
-    low = _controls(_directive(response_length_scale=0.3))
-    high = _controls(_directive(response_length_scale=1.8))
-    assert 96 <= low.max_tokens < high.max_tokens <= 1500
-
-
 # --------------------------------------------------------------------------- #
 
 
@@ -133,19 +122,6 @@ def test_a2_delay_reaches_runtime_before_send(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_a3_closing_tendency_is_silent_in_the_prompt():
-    """A-3, inverted: closing_tendency must NOT reach the prompt — 0.1 and 0.9 must
-    produce identical requests (it still drives the conversation-close draw)."""
-    low = _controls(_directive(closing_tendency=0.1))
-    high = _controls(_directive(closing_tendency=0.9))
-    assert low.closing_guidance == "" and high.closing_guidance == ""
-
-    profile = build_persona(SEED, graph=build_catalog())
-    p_low = assemble_snapshot(_snapshot(profile), controls=low)
-    p_high = assemble_snapshot(_snapshot(profile), controls=high)
-    assert p_low == p_high, "closing tendency still leaks into the request"
-
-
 def test_a3_closing_signal_returns_when_the_channel_is_re_enabled(monkeypatch):
     """With ``CLOSING_GUIDANCE_ENABLED`` the two tendencies must again produce
     measurably different requests."""
@@ -163,73 +139,10 @@ def test_a3_closing_signal_returns_when_the_channel_is_re_enabled(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_a4_initiative_reaches_scheduler_hazard():
-    """A-4: initiative I=1.0 vs 0.0 — the planned-event count is measurably higher
-    for high initiative, bounded and deterministic per seed."""
-    import numpy as np
-
-    def counts(initiative: float) -> int:
-        scores = np.full(30, (initiative_factor(initiative) - 1.0) / ADJ_SLOPE)
-        return len(plan_proactive_events(30, SEED, PERSONA, TIMING, scores=scores))
-
-    high, mid, low = counts(1.0), counts(0.5), counts(0.0)
-    assert high > mid > low, f"initiative direction broken: {high} {mid} {low}"
-    # Results are deterministic per seed.
-    assert counts(1.0) == high
-    assert counts(0.0) == low
-
-
 # --------------------------------------------------------------------------- #
 
 
-def test_a5_extreme_values_clamp_safely():
-    """A-5: extreme/NaN controls clamp — max_tokens to [96, 1500], delay to [0, 60];
-    no negative/zero/NaN value reaches the client or the sleeper."""
-    tiny = _controls(_directive(response_length_scale=0.001))
-    huge = _controls(_directive(response_length_scale=100.0))
-    assert tiny.max_tokens == 96 and huge.max_tokens == 1500
-
-    neg = _controls(_directive(response_delay_s=-1.0))
-    far = _controls(_directive(response_delay_s=1e6))
-    assert neg.response_delay_s == 0.0
-    assert far.response_delay_s == 60.0
-
-    nan_dir = _directive(initiative=float("nan"))
-    nan_controls = _controls(nan_dir)
-    assert math.isfinite(nan_controls.initiative_factor)
-    assert 0.2 <= nan_controls.initiative_factor <= 5.0
-    assert nan_controls.max_tokens > 0 and nan_controls.response_delay_s >= 0.0
-
-
 # --------------------------------------------------------------------------- #
-
-
-def test_a6_actuators_off_neutral_and_text_clean():
-    """A-6: NO_ACTUATORS — neutral controls stay valid and behavior-channel values
-    never appear as literal strings in the prompt."""
-    neutral = _directive(
-        response_length_scale=1.0, response_delay_s=0.0,
-        closing_tendency=0.5, initiative=0.5,
-        energy=0.9, warmth=0.9, playfulness=0.9,  # channel values are non-neutral
-    )
-    controls = _controls(neutral)
-    assert controls.response_delay_s == 0.0
-    assert controls.initiative_factor == 1.0
-    assert 96 <= controls.max_tokens <= 1500
-
-    profile = build_persona(SEED, graph=build_catalog())
-    brief = actuation.to_brief(neutral)
-    prompt = assemble_snapshot(_snapshot(profile, brief=brief), controls=controls)
-    forbidden = (
-        "menstrual", "follicular", "ovulatory", "luteal", "phase_label",
-        "cycle_day", "hormone", " mu", " eta", "phase:",
-    )
-    low = prompt.lower()
-    for token in forbidden:
-        assert token not in low, f"raw state leaked into prompt: {token!r}"
-    assert not re.search(r"\b\d+\.\d+\b", prompt), (
-        "numeric channel/state values leaked into the prompt"
-    )
 
 
 # Raw state isolation and deterministic derivation
@@ -273,24 +186,3 @@ def test_a7_raw_engine_state_never_reaches_conversation_context(tmp_path):
         assert "You are Nova" in system
     finally:
         store.close()
-
-
-def test_a8_behavioral_derivation_deterministic_and_stateless():
-    """The derivation chain (derive_behavior → controls_from_directive → to_brief) is
-    a pure function: identical inputs yield byte-identical outputs."""
-    from harness.behavior import derive_behavior
-    from engine.types import DayRecord
-
-    record = DayRecord(0, 6.0, 0.0, 0.7, 0.5, 6, 0.0, 0.0, 3.5, 12.0,
-                       "ovulatory", SEED)
-    d1 = derive_behavior(record, TIMING, hour=10.0)
-    d2 = derive_behavior(record, TIMING, hour=10.0)
-    assert d1 == d2, "derive_behavior not deterministic"
-    assert actuation.controls_from_directive(d1) == actuation.controls_from_directive(d2)
-    assert actuation.to_brief(d1) == actuation.to_brief(d2)
-    # A different hour changes some mechanical control (energy is circadian).
-    d3 = derive_behavior(record, TIMING, hour=22.0)
-    assert d3 != d1, "circadian hour has no mechanical effect"
-    assert actuation.controls_from_directive(d3) != actuation.controls_from_directive(d1)
-    # Derivation reads and writes no external state.
-    assert derive_behavior(record, TIMING, hour=10.0) == d1

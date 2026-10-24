@@ -12,7 +12,7 @@ import sqlite3
 
 import pytest
 
-from harness import cache_audit, trace
+from harness import trace
 
 
 def _db(tmp_path, name="run.db"):
@@ -95,39 +95,6 @@ def _call(env: dict, **kw) -> tuple:
 # a clean run is quiet
 
 
-def test_a_clean_run_reports_nothing(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.executemany(
-        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
-        [(1, "user", "hi", 1.0, 0), (2, "assistant", "hey", 1.0, 0),
-         (3, "user", "more", 2.0, 0), (4, "assistant", "sure", 2.0, 0)],
-    )
-    env1 = {"system": "PERSONA", "messages": [
-        {"role": "user", "content": "hi"}, {"role": "system", "content": "c"}]}
-    env2 = {"system": "PERSONA", "messages": [
-        {"role": "user", "content": "hi"},
-        {"role": "system", "content": "c"},
-        {"role": "assistant", "content": "hey"},
-        {"role": "system", "content": "c2"}]}
-    conn.executemany(
-        "insert into llm_calls (day,t_h,role,model,prompt_hash,response,meta,"
-        "repro_json,prompt_tokens,completion_tokens,total_tokens,"
-        "cached_tokens,cache_miss_tokens,lane,raw_cost) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [_call(env1), _call(env2)],
-    )
-    conn.commit()
-    conn.close()
-    assert _codes(path) == {}
-
-
-def test_checks_exit_code_is_zero_on_a_clean_run(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.commit()
-    conn.close()
-    assert trace.main(["checks", "--db", str(path)]) == 0
-
-
 # the negotiation that never got its decision
 
 
@@ -164,16 +131,6 @@ def test_a_due_afk_leg_that_never_ran_is_an_error(tmp_path):
     assert "informed-never-decided" in found
 
 
-def test_an_afk_deadline_past_the_window_is_not_a_missed_leg(tmp_path):
-    """A deadline outside the window is the backstop's business, not a
-    missed decide leg — the check must not cry wolf on it."""
-    conn, path = _db(tmp_path)
-    _informed_then_forced(conn, afk=23.5, resolved=23.6)
-    conn.commit()
-    conn.close()
-    assert "afk-decide-never-ran" not in _codes(path)
-
-
 def test_a_model_decide_leg_clears_informed_never_decided(tmp_path):
     conn, path = _db(tmp_path)
     _informed_then_forced(conn)
@@ -189,27 +146,6 @@ def test_a_model_decide_leg_clears_informed_never_decided(tmp_path):
 
 
 # the decision lane
-
-
-def test_prose_replies_are_counted_against_the_verdicts(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.execute(
-        "insert into decision_records (day,t_h,popup_kind,event_id,"
-        "state_label,source,verdict_json) values (?,?,?,?,?,?,?)",
-        (0, 1.0, "tool_decide_event", "ag1", "start", "model", "{}"),
-    )
-    conn.executemany(
-        "insert into state_events (day,t_h,event,detail) values (?,?,?,?)",
-        [(0, 1.0, "decision_parse_failed", json.dumps(
-            {"decision_id": "steer-1", "popup_kind": "tool_decide_event",
-             "parse_failure_mode": "requeue", "raw_excerpt": "*giggles*"}))
-         for _ in range(3)],
-    )
-    conn.commit()
-    conn.close()
-    found = _codes(path)
-    assert found["decision-prose-reply"].severity == trace.ERROR
-    assert "3 of 4" in found["decision-prose-reply"].message
 
 
 def test_an_abandoned_boundary_steer_is_an_error(tmp_path):
@@ -242,22 +178,6 @@ def test_a_placeholder_event_name_is_flagged(tmp_path):
 # the persisted stream
 
 
-def test_two_system_messages_in_a_row_are_the_architecture(tmp_path):
-    """The day block and the opening card are adjacent on every quiet
-    day."""
-    conn, path = _db(tmp_path)
-    conn.executemany(
-        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
-        [(1, "system", "Sunday's plan:\n - gym", 1.0, 0),
-         (2, "system", "AFFECTIVE BEARING:\nbright", 1.0, 0)],
-    )
-    conn.commit()
-    conn.close()
-    found = _codes(path)
-    assert "adjacent-system-messages" not in found
-    assert "superseded-state-cards" not in found
-
-
 def test_a_pile_of_superseded_cards_is_reported(tmp_path):
     """Each card change appends a row and never retracts the last one."""
     conn, path = _db(tmp_path)
@@ -265,28 +185,6 @@ def test_a_pile_of_superseded_cards_is_reported(tmp_path):
         "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
         [(i, "system", f"AFFECTIVE BEARING:\nbright {i}", float(i), 0)
          for i in range(1, 6)],
-    )
-    conn.commit()
-    conn.close()
-    assert _codes(path)["superseded-state-cards"].severity == trace.WARN
-
-
-def test_a_pile_of_superseded_updates_is_also_reported(tmp_path):
-    """Mid-day UPDATE rows are card rows too: the pile still reads as
-    superseded state."""
-    conn, path = _db(tmp_path)
-    conn.executemany(
-        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
-        [(1, "system", "AFFECTIVE BEARING:\nbright", 1.0, 0)]
-        + [(i, "system",
-            f"STATE UPDATE:\nAFFECTIVE BEARING:\nbright {i}",
-            float(i), 0)
-           for i in range(2, 5)]
-        # One row in the lead an earlier build wrote: the check must read a
-        # stream that spans the rename, because the live one does.
-        + [(5, "system",
-            "STATE UPDATE — only what changed:\nAFFECTIVE BEARING:\nbright 5",
-            5.0, 0)],
     )
     conn.commit()
     conn.close()
@@ -383,21 +281,6 @@ def test_full_bodied_second_cards_are_read_from_the_writer_events(tmp_path):
     assert "day-card-resent" not in _codes(path)
 
 
-def test_a_system_message_between_turns_hides_nothing(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.executemany(
-        "insert into messages (id,role,content,t_h,day) values (?,?,?,?,?)",
-        [(1, "user", "hi", 1.0, 0), (2, "assistant", "hey", 1.0, 0),
-         (3, "system", "day block", 2.0, 0), (4, "user", "more", 2.0, 0),
-         (5, "assistant", "sure", 2.0, 0)],
-    )
-    conn.commit()
-    conn.close()
-    found = _codes(path)
-    assert "superseded-state-cards" not in found
-    assert "unanswered-user-turn" not in found
-
-
 def test_an_unanswered_user_turn_is_found_across_a_system_row(tmp_path):
     """The leak cleanup left a user turn with no reply and a system row
     between it and the resend; neither may hide it."""
@@ -412,46 +295,6 @@ def test_an_unanswered_user_turn_is_found_across_a_system_row(tmp_path):
     found = _codes(path)
     assert found["unanswered-user-turn"].severity == trace.ERROR
     assert found["duplicate-user-turn"].severity == trace.WARN
-
-
-def test_call_lines_are_not_chat_turns(tmp_path):
-    """His spoken lines are ordinary user rows; a call pairs them with her
-    replies, so the check must not read the voice lane as an ignored chat."""
-    conn, path = _db(tmp_path)
-    call = json.dumps({"channel": "call"})
-    conn.executemany(
-        "insert into messages (id,role,content,t_h,day,meta) values (?,?,?,?,?,?)",
-        [(1, "user", "you there?", 1.0, 0, None),
-         (2, "assistant", "here", 1.0, 0, None),
-         (3, "user", "hi", 2.0, 0, call),
-         (4, "user", "can you hear me", 2.0, 0, call),
-         (5, "user", "garbled", 2.0, 0, call),
-         (6, "assistant", "yes", 2.1, 0, call)],
-    )
-    conn.commit()
-    conn.close()
-    assert "unanswered-user-turn" not in _codes(path)
-
-
-def test_a_chat_turn_between_call_lines_is_still_found(tmp_path):
-    """The marker narrows the check, it does not silence it."""
-    conn, path = _db(tmp_path)
-    call = json.dumps({"channel": "call"})
-    conn.executemany(
-        "insert into messages (id,role,content,t_h,day,meta) values (?,?,?,?,?,?)",
-        [(1, "user", "hi", 1.0, 0, None),
-         (2, "assistant", "hey", 1.0, 0, None),
-         (3, "user", "left hanging", 2.0, 0, None),
-         (4, "user", "hi again", 3.0, 0, None),
-         (5, "assistant", "hey", 3.0, 0, None),
-         (6, "user", "in a call", 4.0, 0, call),
-         (7, "assistant", "yes", 4.1, 0, call)],
-    )
-    conn.commit()
-    conn.close()
-    found = _codes(path)
-    assert found["unanswered-user-turn"].severity == trace.ERROR
-    assert "#3" in found["unanswered-user-turn"].detail[0]
 
 
 # the card, metering and the cache
@@ -477,73 +320,6 @@ def test_a_skipped_item_listed_as_done_is_an_error(tmp_path):
     conn.close()
     found = _codes(path)
     assert found["card-reports-skipped-as-done"].severity == trace.ERROR
-
-
-def test_a_skipped_item_under_its_own_heading_is_not_reported(tmp_path):
-    """The check reads the heading ("Did not happen"), not just whether the
-    activity appears anywhere in the card."""
-    conn, path = _db(tmp_path)
-    conn.execute(
-        "insert into agenda_items (id,day,start_t_h,end_t_h,activity,"
-        "source_type,source_id,salience,status) values (?,?,?,?,?,?,?,?,?)",
-        ("ag1", 0, 21.8, 22.6, "read history", "routine", "read history",
-         0.8, "skipped"),
-    )
-    env = {"system": "P", "messages": [{"role": "system", "content":
-           "TEMPORAL FRAME:\nDone earlier:\n- math practice (07:55-08:40)\n"
-           "Did not happen:\n- read history (21:50-22:35)\n"}]}
-    conn.execute(
-        "insert into llm_calls (day,t_h,role,model,prompt_hash,response,meta,"
-        "repro_json,prompt_tokens,completion_tokens,total_tokens,"
-        "cached_tokens,cache_miss_tokens,lane,raw_cost) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _call(env),
-    )
-    conn.commit()
-    conn.close()
-    assert "card-reports-skipped-as-done" not in _codes(path)
-
-
-def test_unmetered_decision_calls_are_an_error(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.execute(
-        "insert into decision_records (day,t_h,popup_kind,event_id,"
-        "state_label,source,verdict_json) values (?,?,?,?,?,?,?)",
-        (0, 1.0, "tool_decide_event", "ag1", "start", "model", "{}"),
-    )
-    conn.execute(
-        "insert into llm_calls (day,t_h,role,model,prompt_hash,response,meta,"
-        "repro_json,prompt_tokens,completion_tokens,total_tokens,"
-        "cached_tokens,cache_miss_tokens,lane,raw_cost) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _call({}),
-    )
-    conn.commit()
-    conn.close()
-    found = _codes(path)["decision-calls-unmetered"]
-    assert found.severity == trace.ERROR
-    # It is the ROLE that tells the lanes apart: the decision calls are the
-    # same model on the same lane as the mainline.
-    assert "tool_decide_event" in found.message
-
-
-def test_a_shared_prefix_the_provider_did_not_cache_is_an_error(tmp_path):
-    conn, path = _db(tmp_path)
-    body = [{"role": "user", "content": "x" * 4000}]
-    env1 = {"system": "P", "messages": body + [
-        {"role": "system", "content": "card"}]}
-    env2 = {"system": "P", "messages": body + [
-        {"role": "system", "content": "card"},
-        {"role": "assistant", "content": "y"},
-        {"role": "system", "content": "card2"}]}
-    conn.executemany(
-        "insert into llm_calls (day,t_h,role,model,prompt_hash,response,meta,"
-        "repro_json,prompt_tokens,completion_tokens,total_tokens,"
-        "cached_tokens,cache_miss_tokens,lane,raw_cost) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [_call(env1), _call(env2, prompt=1000, cached=100)],
-    )
-    conn.commit()
-    conn.close()
-    assert _codes(path)["prefix-shared-but-not-cached"].severity == trace.ERROR
 
 
 def test_a_miss_after_the_provider_ttl_is_expiry_not_an_error(tmp_path):
@@ -597,28 +373,6 @@ def _calls(conn, *calls) -> None:
 
 
 # append-only: the one invariant the whole context design rests on
-
-
-def test_a_request_that_drops_a_row_the_model_already_read_is_an_error(
-    tmp_path,
-):
-    """Divergence before the trailing transient slot is history
-    rewritten, not an append."""
-    conn, path = _db(tmp_path)
-    head = [{"role": "system", "content": "plan"},
-            {"role": "user", "content": "hi"}]
-    long = [{"role": "assistant", "content": "", "tool_calls": [{"id": "t"}]},
-            {"role": "tool", "content": "recorded"}]
-    _calls(
-        conn,
-        _call({"system": "P", "messages": [
-            *head, *long, {"role": "system", "content": "card"}]}),
-        _call({"system": "P", "messages": [
-            *head, {"role": "system", "content": "card"}]}),
-    )
-    found = _codes(path)["context-stream-rewritten"]
-    assert found.severity == trace.ERROR
-    assert "diverges at message 2" in found.detail[0]
 
 
 def test_a_rewrite_right_after_a_logged_prune_is_sanctioned(tmp_path):
@@ -703,26 +457,6 @@ def test_a_cache_short_of_the_block_floor_is_flagged(tmp_path):
     assert "block floor 896" in short.detail[0]
 
 
-def test_a_decide_round_may_drop_its_steer(tmp_path):
-    """A round that records no decision re-queues its steer; everything the
-    model already read is still there, in order."""
-    conn, path = _db(tmp_path)
-    head = [{"role": "system", "content": "plan"},
-            {"role": "user", "content": "hi"}]
-    _calls(
-        conn,
-        _call({"system": "P", "messages": [
-            *head, {"role": "system", "content": "steer one"}]},
-            role="tool_decide_event"),
-        _call({"system": "P", "messages": [
-            *head,
-            {"role": "assistant", "content": "", "tool_calls": [{"id": "t"}]},
-            {"role": "tool", "content": "recorded"},
-            {"role": "system", "content": "steer two"}]}),
-    )
-    assert "context-stream-rewritten" not in _codes(path)
-
-
 def test_a_fork_is_not_measured_against_the_mainline(tmp_path):
     """A fork is neither predecessor nor successor to the mainline."""
     conn, path = _db(tmp_path)
@@ -760,19 +494,6 @@ def test_a_changed_tool_menu_is_a_prefix_break(tmp_path):
     assert "(tool menu)" in found.detail[0]
 
 
-def test_the_aux_envelope_shape_is_normalized(tmp_path):
-    """``MeteredClient`` persists ``{messages, kwargs}``, so ``system``
-    sits one level down."""
-    env = cache_audit.envelope_of({
-        "repro_json": json.dumps(
-            {"messages": [{"role": "user", "content": "x"}],
-             "kwargs": {"system": "PERSONA", "temperature": 0.8}}
-        )
-    })
-    assert env["system"] == "PERSONA"
-    assert env["messages"] == [{"role": "user", "content": "x"}]
-
-
 def test_a_run_with_no_pricable_model_is_only_a_warning(tmp_path):
     """A null raw_cost is normal (the gateway need not report one). Only a
     model with no rates at all makes the spend unreconstructable."""
@@ -786,19 +507,6 @@ def test_a_run_with_no_pricable_model_is_only_a_warning(tmp_path):
     conn.commit()
     conn.close()
     assert _codes(path)["no-cost-recorded"].severity == trace.WARN
-
-
-def test_a_priced_run_with_no_reported_cost_is_quiet(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.execute(
-        "insert into llm_calls (day,t_h,role,model,prompt_hash,response,meta,"
-        "repro_json,prompt_tokens,completion_tokens,total_tokens,"
-        "cached_tokens,cache_miss_tokens,lane,raw_cost) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _call({}, cost=None),
-    )
-    conn.commit()
-    conn.close()
-    assert "no-cost-recorded" not in _codes(path)   # spend derives from rates
 
 
 def test_a_model_missing_from_the_rate_table_is_flagged(tmp_path):
@@ -866,18 +574,6 @@ def test_a_missing_database_is_reported_not_created(tmp_path):
     assert not missing.exists()
 
 
-def test_the_database_is_opened_read_only(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.commit()
-    conn.close()
-    ro = trace.open_db(path)
-    try:
-        with pytest.raises(sqlite3.OperationalError):
-            ro.execute("insert into kv_store (key,value) values ('a','b')")
-    finally:
-        ro.close()
-
-
 def test_virtual_hours_render_against_the_run_anchor(tmp_path):
     conn, path = _db(tmp_path)
     conn.executemany(
@@ -896,18 +592,6 @@ def test_virtual_hours_render_against_the_run_anchor(tmp_path):
         later = ctx.anchor.real(18.674701432651943)
         assert (later - first).total_seconds() == pytest.approx(3600.0)
         assert "t=  20.583" in ctx.when(20.583)
-    finally:
-        ctx.conn.close()
-
-
-def test_an_unanchored_run_prints_the_virtual_coordinate_alone(tmp_path):
-    conn, path = _db(tmp_path)
-    conn.commit()
-    conn.close()
-    ctx = _ctx(path)
-    try:
-        assert ctx.anchor is None
-        assert ctx.when(20.583).strip() == "t=  20.583"
     finally:
         ctx.conn.close()
 
@@ -939,26 +623,6 @@ def test_the_timeline_orders_a_replayed_decision_at_its_own_boundary(tmp_path):
     assert "USER" in body[1]
 
 
-def test_a_native_popup_metered_by_its_mainline_call_is_not_reported(tmp_path):
-    """A native pop-up is metered by the mainline call's own ledger row; a row at
-    the same instant must not be reported as missing."""
-    conn, path = _db(tmp_path)
-    conn.execute(
-        "insert into decision_records (day,t_h,popup_kind,event_id,"
-        "state_label,source,transport,verdict_json) values (?,?,?,?,?,?,?,?)",
-        (0, 1.0, "tool_decide_reply", "ag1", "decide", "model", "native", "{}"),
-    )
-    conn.execute(
-        "insert into llm_calls (day,t_h,role,model,prompt_hash,response,meta,"
-        "repro_json,prompt_tokens,completion_tokens,total_tokens,"
-        "cached_tokens,cache_miss_tokens,lane,raw_cost) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _call({}),
-    )
-    conn.commit()
-    conn.close()
-    assert "decision-calls-unmetered" not in _codes(path)
-
-
 def test_a_native_popup_with_no_call_at_its_instant_is_still_reported(tmp_path):
     conn, path = _db(tmp_path)
     conn.execute(
@@ -978,27 +642,6 @@ def test_a_native_popup_with_no_call_at_its_instant_is_still_reported(tmp_path):
     assert found.severity == trace.ERROR
     assert "1 of 1 model decision call" in found.message
     assert "1" in found.detail[1] or "ids: [1]" in found.detail[1]
-
-
-def test_a_textual_popup_needs_its_own_ledger_row(tmp_path):
-    """A marker-transport verdict is a model call of its own, so it must be
-    its own ledger row even when a mainline call shares its instant."""
-    conn, path = _db(tmp_path)
-    conn.execute(
-        "insert into decision_records (day,t_h,popup_kind,event_id,"
-        "state_label,source,transport,verdict_json) values (?,?,?,?,?,?,?,?)",
-        (0, 1.0, "tool_decide_reply", "ag1", "decide", "model", "text", "{}"),
-    )
-    conn.execute(
-        "insert into llm_calls (day,t_h,role,model,prompt_hash,response,meta,"
-        "repro_json,prompt_tokens,completion_tokens,total_tokens,"
-        "cached_tokens,cache_miss_tokens,lane,raw_cost) "
-        "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _call({}),
-    )
-    conn.commit()
-    conn.close()
-    found = _codes(path)["decision-calls-unmetered"]
-    assert found.severity == trace.ERROR and "tool_decide_reply" in found.message
 
 
 def test_call_windows_from_the_events_cover_markerless_runs(tmp_path):

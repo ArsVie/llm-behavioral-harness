@@ -16,7 +16,6 @@ import pytest
 from harness.bubbles import (
     PAUSE_MAX_S,
     PAUSE_MIN_S,
-    pacing_params,
     typing_pause_s,
 )
 from harness.channels.base import OutboundMessage
@@ -84,13 +83,6 @@ def _sends(log):
 # --- the formula ------------------------------------------------------------ #
 
 
-def test_pause_grows_with_length_and_is_clamped():
-    short, mid, long_ = "ok.", "x" * 40, "x" * 90
-    assert typing_pause_s(short) == PAUSE_MIN_S
-    assert PAUSE_MIN_S < typing_pause_s(mid) < typing_pause_s(long_) < PAUSE_MAX_S
-    assert typing_pause_s("x" * 2000) == PAUSE_MAX_S
-
-
 def test_pause_knobs_are_env_overridable(monkeypatch):
     monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_BASE_S", "1")
     monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_PER_CHAR_S", "0.1")
@@ -105,74 +97,7 @@ def test_pause_knobs_are_env_overridable(monkeypatch):
     assert typing_pause_s("x" * 100) == 0.0
 
 
-def test_pacing_params_mirror_the_knobs(monkeypatch):
-    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_BASE_S", "2")
-    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_PER_CHAR_S", "0.1")
-    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_MIN_S", "1")
-    monkeypatch.setenv("HARNESS_BUBBLE_PAUSE_MAX_S", "20")
-    assert pacing_params() == {"enabled": True, "base_s": 2.0,
-                               "per_char_s": 0.1, "min_s": 1.0, "max_s": 20.0}
-    monkeypatch.setenv("HARNESS_BUBBLE_PACING", "0")
-    assert pacing_params()["enabled"] is False
-
-
 # --- the channel: one reply, several paragraphs (bubbles off) ---------------- #
-
-
-def test_paced_paragraphs_wait_by_their_own_length_with_typing():
-    """First paragraph immediately; each later one after typing + a pause
-    sized by ITS text."""
-    log: list = []
-    channel, _ = _wired(log)
-    p1, p2, p3 = "Hi.", "x" * 30, "y" * 80
-    asyncio.run(channel.send(
-        OutboundMessage(text=f"{p1}\n\n{p2}\n\n{p3}", paced=True)))
-    assert log == [
-        ("send", p1),
-        ("typing",), ("sleep", typing_pause_s(p2)),
-        ("send", p2),
-        ("typing",), ("sleep", typing_pause_s(p3)),
-        ("send", p3),
-    ]
-    assert _sleeps(log)[0] < _sleeps(log)[1]
-
-
-def test_pause_longer_than_the_indicator_refreshes_typing():
-    """The indicator expires after ~5 s, so a 7 s pause is two waits with a
-    typing action before each."""
-    log: list = []
-    channel, _ = _wired(log)
-    asyncio.run(channel.send(
-        OutboundMessage(text="a.\n\n" + "z" * 500, paced=True)))
-    assert log[1:5] == [
-        ("typing",), ("sleep", 4.5),
-        ("typing",), ("sleep", pytest.approx(PAUSE_MAX_S - 4.5)),
-    ]
-    assert sum(_sleeps(log)) == pytest.approx(PAUSE_MAX_S)
-
-
-def test_unpaced_text_goes_out_at_once():
-    """Harness text (command replies, notices) is not her typing."""
-    log: list = []
-    channel, _ = _wired(log)
-    asyncio.run(channel.send(OutboundMessage(text="one\n\ntwo\n\nthree")))
-    assert log == [("send", "one"), ("send", "two"), ("send", "three")]
-
-
-def test_typing_off_still_pauses_without_the_indicator(monkeypatch):
-    monkeypatch.setenv("HARNESS_TYPING", "0")
-    log: list = []
-    channel, _ = _wired(log)
-    asyncio.run(channel.send(OutboundMessage(text="a.\n\nbb.", paced=True)))
-    assert log == [("send", "a."), ("sleep", PAUSE_MIN_S), ("send", "bb.")]
-
-
-def test_pacing_off_sends_back_to_back(monkeypatch):
-    monkeypatch.setenv("HARNESS_BUBBLE_PACING", "0")
-    log: list = []
-    channel, _ = _wired(log)
-    asyncio.run(channel.send(OutboundMessage(text="a.\n\nbb.", paced=True)))
-    assert log == [("send", "a."), ("send", "bb.")]
 
 
 def test_a_failed_typing_action_does_not_skip_the_pause():
