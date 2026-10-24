@@ -33,6 +33,18 @@ SYSTEM_CORE_PARAGRAPHS: tuple[tuple[str, str], ...] = (
 )
 SYSTEM_CORE = "\n\n".join(text for _, text in SYSTEM_CORE_PARAGRAPHS)
 
+#: The owner's name, as identity rather than memory: it rides the stable prefix
+#: so it never depends on a recall, and it renders only when a name is known.
+#: Empty name -> empty line, which keeps every existing prompt byte-identical.
+USER_NAME_LINE = "His name is {name}."
+
+
+def user_name_line(name: str | None) -> str:
+    """The name line for the stable prefix, or "" when no name is known."""
+    clean = (name or "").strip()
+    return USER_NAME_LINE.format(name=clean) if clean else ""
+
+
 #: Textual fallback for the tool protocol, naming the exact verdict prefixes the parser reads.
 TOOL_PROTOCOL = (
     "When a decision tool is attached, fill in what it asks: the verdict "
