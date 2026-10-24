@@ -56,10 +56,9 @@ async function getJSON(url) {
   return response.json();
 }
 
-function setStat(id, value, stateName, foot) {
+function setStat(id, value, stateName) {
   const card = $(id);
   card.querySelector(".stat-value").textContent = value;
-  card.querySelector(".stat-foot").textContent = foot || "";
   card.dataset.state = stateName || "";
 }
 
@@ -99,12 +98,11 @@ function renderRuns(payload) {
   const hidden = (payload.total || 0) - (payload.deployed || 0);
   const scripts = [...new Set(
     payload.runs.map((run) => run.deployed_by).filter(Boolean))];
-  const line = $("root-line");
-  line.textContent = `${payload.deployed} deployed run${payload.deployed === 1 ? "" : "s"}`
-    + (hidden > 0 ? ` · ${hidden} hidden` : "");
+  $("root-line").textContent = "";
   // "deployed" and "hidden" without their objects say nothing: name both, and
   // the launcher scripts that do the deploying.
-  line.title = `${payload.total} databases under ${payload.root}`
+  picker.title = `${payload.deployed} deployed run${payload.deployed === 1 ? "" : "s"}`
+    + ` of ${payload.total} databases under ${payload.root}`
     + (scripts.length ? `; deployed by ${scripts.join(", ")}` : "")
     + (hidden > 0
       ? ` | ${hidden} probe/experiment runs hidden, tick "probe runs" to list them`
@@ -187,9 +185,7 @@ function renderStats(detail) {
   // bill is what it is, and the saving is only what the bill would otherwise
   // have been. One tile, with the figures it is derived from in the tooltip.
   setStat("stat-spend", `${fmtMoney(usage.cost_usd)} · ${fmtPct(hit)}`,
-    hit !== null && hit >= 60 ? "good" : (hit !== null && hit < 30 ? "warn" : ""),
-    unpriced ? `${unpriced} unpriced`
-      : `${fmtTokens(usage.cached_tokens)} of ${fmtTokens(usage.prompt_tokens)} cached`);
+    unpriced ? "warn" : (hit !== null && hit >= 60 ? "good" : (hit !== null && hit < 30 ? "warn" : "")));
   $("stat-spend").title = "tiered spend: cached input + fresh input + output, "
     + "at the $/1M rates in harness/pricing.py. The prefix cache took it from "
     + `${fmtMoney(usage.uncached_cost_usd)} to ${fmtMoney(usage.cost_usd)}, `
@@ -205,13 +201,13 @@ function renderStats(detail) {
   // several calls — so they belong in one tile rather than two that invite
   // being read as unrelated totals; "messages" is the rows the run's messages
   // table holds, the same rows the stream lists under kind "message".
-  setStat("stat-calls", String(usage.calls), "",
-    `${detail.counters.conversation_turns} turns · ${detail.counters.messages} messages`);
-  $("stat-calls").title = "model calls on the ledger below; a single "
+  setStat("stat-calls", String(usage.calls), "");
+  $("stat-calls").title = `${detail.counters.conversation_turns} turns · `
+    + `${detail.counters.messages} messages | model calls on the ledger below; a single `
     + "conversation turn can spend several of them (decide legs, then the reply)";
   // "events" is the state_events table — the engine's own log — NOT the whole
   // Event flow card below, which mixes every kind. Name the rows they are.
-  setStat("stat-events", String(detail.counters.state_events), "", "state rows");
+  setStat("stat-events", String(detail.counters.state_events), "");
   $("stat-events").title = "rows in the run's state_events table | the engine's "
     + "own log (day rollovers, boundary checks, settles, cache and parse notes); "
     + "the Event flow card below adds messages, calls, steers, decisions and more";
@@ -219,8 +215,7 @@ function renderStats(detail) {
   const codes = checks.findings.map((finding) => finding.code);
   setStat("stat-checks",
     checks.counts.error ? `${checks.counts.error} error` : `${checks.counts.warn} warn`,
-    checks.counts.error ? "bad" : (checks.counts.warn ? "warn" : "good"),
-    codes.join(" · "));
+    checks.counts.error ? "bad" : (checks.counts.warn ? "warn" : "good"));
   // Say what the number is made of, so a bare "2 warn" is never a mystery.
   $("stat-checks").title = codes.length
     ? `click to read the full verdicts: ${codes.join(", ")}`
@@ -235,17 +230,14 @@ function renderContext(payload) {
     $("ring-percent").textContent = "n/a";
     ring.setAttribute("stroke-dasharray", `0 ${circumference}`);
     $("pressure-line").textContent = payload.reason || "context unavailable";
-    $("pressure-sub").textContent = "";
     // No composition, no provenance: clear the tooltips with the figures.
     $("pressure-line").title = "";
-    $("pressure-sub").title = "";
     document.querySelector(".ring").title = "";
     $("context-bar").replaceChildren();
     $("context-legend").replaceChildren();
     $("system-parts").replaceChildren(el("li", "empty", "n/a"));
     $("tool-list").replaceChildren(el("li", "empty", "n/a"));
     $("surface").replaceChildren();
-    $("surface-foot").hidden = true;
     return;
   }
 
@@ -256,28 +248,24 @@ function renderContext(payload) {
   $("ring-percent").textContent = `${(used / window * 100).toFixed(1)}%`;
   ring.setAttribute("stroke-dasharray", `${circumference * percent / 100} ${circumference}`);
   $("pressure-line").textContent =
-    `${fmtTokens(used)} / ${fmtTokens(window)} tokens on the model`;
+    `${fmtTokens(used)} / ${fmtTokens(window)} tokens`;
   // The window is the server's assumption, not the model's spec: say which,
   // with the flag that sets it, so "1.00M" never reads as a model fact.
   const windowNote = `window ${fmtTokens(window)} = the server's --context-window `
     + "assumption; the model's own capacity is not on file";
-  $("pressure-line").title = windowNote;
   document.querySelector(".ring").title = windowNote;
   const anchor = payload.anchor;
   // "provider-anchored" alone is jargon; the numbers behind it are the point:
   // the heuristic estimate, the scale, and the provider's own prompt total.
-  $("pressure-sub").title = (anchor.kind === "none"
+  $("pressure-line").title = `${fmtTokens(pressure.cached_tokens)} cached · `
+    + `${fmtTokens(pressure.fresh_tokens)} fresh · ${fmtTokens(pressure.completion_tokens)} out | `
+    + `${windowNote} | ` + (anchor.kind === "none"
     ? "no provider usage on this row: the prices are the heuristic estimate alone (~)"
     : `~ = heuristic estimate, scaled ×${anchor.scale} to the provider's own `
       + `${anchor.provider_tokens.toLocaleString()} prompt tokens `
       + `(estimate ${anchor.heuristic_tokens.toLocaleString()})`)
     + (pressure.ledger_ok ? ""
       : " · fresh = prompt − cached, derived because the row's split did not sum");
-  $("pressure-sub").textContent =
-    `${fmtTokens(pressure.cached_tokens)} cached · ${fmtTokens(pressure.fresh_tokens)} fresh`
-    + ` · ${fmtTokens(pressure.completion_tokens)} out`
-    + ` · ${anchor.kind === "none" ? "heuristic prices" : "provider-anchored"}`
-    + (pressure.ledger_ok ? "" : " · fresh derived from the prompt total");
 
   const bar = $("context-bar");
   bar.replaceChildren();
@@ -330,7 +318,7 @@ function renderContext(payload) {
   });
   if (payload.system_parts.length === 0) parts.append(el("li", "empty", "empty system prompt"));
 
-  $("tools-source").textContent = payload.tools_source;
+  $("tools-source").title = payload.tools_source;
   const tools = $("tool-list");
   tools.replaceChildren();
   for (const tool of payload.tools) {
@@ -357,18 +345,16 @@ function renderContext(payload) {
   surface.replaceChildren();
   const states = { cached: 0, partial: 0, fresh: 0 };
   for (const node of payload.surface) states[node.state] = (states[node.state] || 0) + 1;
-  $("surface-foot").hidden = payload.surface.length === 0;
   const foot = [`${payload.surface.length} messages`, `${states.cached} cached`];
   if (states.partial) foot.push(`${states.partial} partial`);
   foot.push(`${states.fresh} fresh`);
-  $("surface-foot").textContent = foot.join(" · ");
   // The marks answer "what did this call pay from cache", read off the
   // provider's own split; only a call with no usage numbers falls back to
-  // the byte walk against the call before, and the foot says so.
+  // the byte walk against the call before, and the tooltip says so.
   const byBytes = Boolean(payload.prefix) && payload.prefix.source === "bytes";
-  $("surface-foot").title = byBytes
+  surface.title = `${foot.join(" · ")} | ` + (byBytes
     ? "no usage numbers on this call: marks show byte-identity with the call before"
-    : `the provider's own split: ${payload.prefix && payload.prefix.fresh_tokens} tokens billed fresh`;
+    : `the provider's own split: ${payload.prefix && payload.prefix.fresh_tokens} tokens billed fresh`);
   // Newest first, like the ledger: the message that made this call is the
   // one you came to read, not the persona prompt at #0.
   for (const node of [...payload.surface].reverse()) {
@@ -468,22 +454,17 @@ function renderCalls(calls, selectedId) {
     row.addEventListener("click", () => { focusCall(call.id); openEnvelope(call.id); });
     body.append(row);
   }
-  renderLedgerFoot();
+  renderLedgerTitle();
 }
 
 /* A dump with no call row is a real thing — an earlier run, or the bounded
    re-ask, which goes on the wire but records nothing in llm_calls. */
-function renderLedgerFoot() {
+function renderLedgerTitle() {
   const orphans = wireState.files.filter((file) => !file.call_id).length;
-  const foot = $("ledger-foot");
-  foot.hidden = false;
-  foot.textContent = `${callsList().length} calls · click one to read what the model saw`
-    + (orphans ? ` · ${orphans} of ${wireState.files.length} wire dumps have no call row`
-      : "");
-  foot.title = orphans
-    ? "an unmatched dump is an earlier run, or the bounded re-ask: it goes on "
-      + "the wire but records no llm_calls row of its own"
-    : "";
+  $("calls-table").title = `${callsList().length} calls · click one to read what the model saw`
+    + (orphans ? ` | ${orphans} of ${wireState.files.length} wire dumps have no call row: `
+      + "an earlier run, or the bounded re-ask, which goes on the wire but records "
+      + "no llm_calls row of its own" : "");
 }
 
 /* ------------------------------------------------------------ granularity */
@@ -534,8 +515,8 @@ function renderFocus() {
   const call = focusedCall();
   const name = call ? `call #${call.id} · ${call.role}` : "no calls yet";
   $("context-call").textContent = name;
-  $("surface-note").textContent = call
-    ? `${name} | every message it carried, newest → oldest` : name;
+  $("surface").setAttribute("aria-label", call
+    ? `${name} | every message it carried, newest → oldest` : name);
 }
 
 async function loadFocusContext() {
@@ -684,11 +665,8 @@ function renderFlow(events, replace) {
     track.append(el("p", "flow-empty",
       hiddenKinds.size ? "every kind hidden" : "no events yet"));
   }
-  const foot = $("flow-foot");
-  foot.hidden = !hiddenKinds.size;
-  foot.textContent = foot.hidden
-    ? ""
-    : `showing ${shown.length} of ${flowBuffer.length} · hiding ${[...hiddenKinds].join(", ")}`;
+  track.title = hiddenKinds.size
+    ? `showing ${shown.length} of ${flowBuffer.length} · hiding ${[...hiddenKinds].join(", ")}` : "";
   // The newest card lives at the right edge, which is where the tail lands.
   if (replace || atEdge) track.scrollLeft = track.scrollWidth;
   updateFlowNav();
@@ -761,7 +739,7 @@ function callHeadNodes(detail) {
     const node = el("div", "stat");
     if (state) node.dataset.state = state;
     node.append(el("span", "stat-label", label), el("span", "stat-value", value));
-    if (foot) node.append(el("span", "stat-foot", foot));
+    if (foot) node.title = foot;
     strip.append(node);
   };
   const hit = call.cache_hit_pct;
@@ -969,7 +947,7 @@ const wireState = { files: [] };
 async function loadWire() {
   const payload = await getJSON(`/api/run/wire?id=${encodeURIComponent(state.runId)}`);
   wireState.files = payload.files || [];
-  if (state.detail) renderLedgerFoot();
+  if (state.detail) renderLedgerTitle();
 }
 
 /* `00031_20260913-195144.json` is a filename, not a fact: the number is the
@@ -1237,8 +1215,11 @@ function renderPanel() {
       String(button.dataset.panel === study.panel));
   }
   if (!study.view) return;
-  const note = PANEL_NOTE[study.panel];
-  host.append(el("p", "panel-sub", note ? note(study.view) : ""));
+  // What the chart shows rides its button, so the chart gets the panel.
+  for (const button of $("lever-switch").querySelectorAll(".vbtn")) {
+    const note = PANEL_NOTE[button.dataset.panel];
+    button.title = note ? note(study.view) : "";
+  }
   if (study.panel === "rhythm") host.append(rhythmChart(study.view));
   else if (study.panel === "contact") host.append(contactChart(study.view));
   else host.append(moodChart(study.view));
@@ -2192,7 +2173,6 @@ async function boot() {
     if (!state.detail) return;
     const findings = state.detail.checks.findings;
     showDrawer("Invariant checks", [
-      el("p", "sub", "python -m harness.trace checks"),
       findings.length
         ? el("pre", null, findings.map((f) => `[${f.severity}] ${f.code}\n  ${f.message}`).join("\n\n"))
         : el("p", null, "all clear"),

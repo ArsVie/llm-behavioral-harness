@@ -88,6 +88,7 @@ body {
 h1 { font-size: 19px; margin: 0; letter-spacing: .2px; }
 .sub { margin: 2px 0 0; color: var(--ink-soft); font-size: 13px; overflow-wrap: anywhere; }
 .brand .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub:empty { display: none; }
 
 /* One family of pills: same height, same radius, so nothing floats half a
    line off its neighbour. Each is as wide as what it says — on a grid they
@@ -140,33 +141,28 @@ select:hover, .btn:hover { background: var(--lav-soft); border-color: var(--lav)
 .check input { accent-color: var(--lav); margin: 0; }
 
 /* ------------------------------------------------------------- statsline */
-/* The run's vitals ride the identity banner itself, as a 2x2 block on its
-   right: four readouts two-and-two beside the title, where a full-width row
-   was a second header saying the same thing one row lower. */
+/* The run's vitals ride the identity banner itself: four one-line readouts
+   in a row, two-and-two on a phone. What each figure is made of is its
+   tooltip, so a tile never needs a second line. */
 .statsline {
   /* Grows into whatever the title row leaves; when that is too narrow it
      wraps onto a full row of its own, never a right-hand island. */
   flex: 1 1 420px; min-width: 0; align-content: center;
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
 }
 @media (max-width: 860px) {
-  .statsline { flex-basis: 100%; }
+  .statsline { flex-basis: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-/* Label and figure share ONE line in every tile, so all four are two lines
-   tall: a narrow tile clips its label ("SPEND · CACHE H…") rather than
-   dropping the figure onto a line of its own. */
+/* Label and figure share ONE line in every tile: a narrow tile clips its
+   label ("SPEND · CACHE H…") rather than dropping the figure onto a line of
+   its own. */
 .stat { display: grid; grid-template-columns: minmax(0, max-content) max-content 1fr;
   align-items: baseline; column-gap: 6px;
   padding: 3px 8px 4px; border-radius: 9px; background: var(--paper-2); min-width: 0; }
 .stat-label, .stat-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stat-label { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-faint); }
 .stat-value { display: block; font-family: var(--mono); font-size: 14px; line-height: 1.2; }
-/* The second line carries what the headline number is made of, so a figure
-   is never a bare number the reader has to hover to understand. */
-.stat-foot { grid-column: 1 / -1; display: block; font-size: 10px; color: var(--ink-soft); margin-top: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stat-foot:empty { display: none; }
 .stat-click { cursor: pointer; }
 .stat-click:hover { outline: 1px solid var(--lav); }
 .stat[data-state="warn"] { background: var(--peach-soft); }
@@ -190,7 +186,6 @@ select:hover, .btn:hover { background: var(--lav-soft); border-color: var(--lav)
 .card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 10px; padding: 10px 20px 4px; }
 /* A short line under the switch, not a paragraph: it names what the list is,
    where a column header cannot. */
-.view-note { margin: 0 20px 2px; font-size: 12px; color: var(--ink-faint); }
 h2 { font-size: 16px; margin: 0; }
 h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-faint); margin: 16px 20px 6px; }
 .hint { font-size: 12px; color: var(--ink-faint); font-weight: 400; text-transform: none; letter-spacing: 0; }
@@ -231,7 +226,6 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: v
 .ring-fill { fill: none; stroke: var(--lav); stroke-width: 4; stroke-linecap: round; transition: stroke-dasharray .5s ease; }
 .ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .ring-center strong { font-family: var(--mono); font-size: 22px; }
-.ring-center span { font-size: 12px; color: var(--ink-faint); text-transform: uppercase; letter-spacing: .07em; }
 .meter-figures { flex: 1; min-width: 0; }
 .big { font-size: 15px; margin: 0 0 2px; font-family: var(--mono); }
 .bar { display: flex; height: 16px; border-radius: 8px; overflow: hidden; background: var(--paper-2); margin: 10px 0; }
@@ -404,7 +398,6 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: v
 /* Eleven kinds share one column. Without a key, the colours were decoration;
    the legend names every one, counts it, and doubles as the filter, so the
    30 bookkeeping rows can be dropped to find the 3 that decided something. */
-.legend-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 0 20px 8px; }
 .kindbar { display: flex; flex-wrap: wrap; gap: 6px; }
 .kind-toggle {
   display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
@@ -422,9 +415,6 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: v
 .kind-toggle[data-off="1"] .sq { background: var(--line); }
 .legend-key { margin: 0; display: inline-flex; align-items: center; gap: 14px; font-size: 11.5px; color: var(--ink-faint); }
 .legend-key .key { display: inline-flex; align-items: center; gap: 5px; }
-.legend-key .sq-warn { background: var(--peach); }
-.legend-key .sq-err { background: var(--rose); }
-.legend-bar .panel-foot { margin: 0 0 0 auto; padding: 0; }
 .chip-tail { font-size: 12px; }
 .chip-tail[data-state="on"] { background: var(--mint-soft); color: #2f6a58; border-color: var(--mint); }
 .chip-tail[data-state="on"]::before { background: #4caf8f; }
@@ -470,13 +460,8 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: v
 .sq { width: 9px; height: 9px; border-radius: 2px; display: inline-block; flex: none; }
 /* The surface is read FOR its order, but a long run makes it the tallest
    thing on the page by far. It scrolls in its own panel like the stream and
-   the calls table, and the foot says how much is in there. */
+   the calls table; its tooltip says how much is in there. */
 .surface { max-height: 460px; overflow: auto; }
-.panel-foot {
-  margin: 0; padding: 8px 20px 2px; font-size: 12px; color: var(--ink-faint);
-  border-top: 1px dashed var(--line);
-}
-.panel-foot[hidden] { display: none; }
 .flow-slide[data-grouped="1"] .repeat { box-shadow: inset 0 0 0 1px var(--lav); }
 .flow-slide .repeat {
   font-family: var(--mono); font-size: 11px; color: var(--lav);
@@ -583,7 +568,6 @@ pre.aside {
   /* Phones: a card is most of the viewport wide, so the strip still reads
      as one card at a time. */
   .flow-slide { flex-basis: min(280px, 82vw); }
-  .legend-bar { padding-left: 16px; padding-right: 16px; }
   /* Drop the preview to its own line on a phone, so a block's label is never
      squeezed into "pr..." just to keep the preview beside it. */
   .list .name { flex-wrap: wrap; }
@@ -777,7 +761,6 @@ pre.aside {
 .cal-date-first { color: var(--rose); }
 
 /* ---- the panels: a plot box on the app's own type scale */
-.panel-sub { margin: 0 0 6px; font-size: 11px; color: var(--ink-faint); }
 .panel-chart { display: grid; grid-template-columns: 44px minmax(0, 1fr);
                grid-template-rows: auto minmax(180px, 1fr) auto; gap: 3px 6px;
                flex: 1 1 auto; }
@@ -992,7 +975,6 @@ body[data-presence="here"] #face img {
   padding: 10px 20px; border-top: 1px solid var(--line); }
 .card-head + .cmd-row { border-top: 0; }
 .cmd-row b { font-weight: 600; }
-.cmd-row p { margin: 2px 0 0; font-size: 12px; color: var(--ink-faint); }
 .cmd-row input { font: inherit; color: var(--ink); background: var(--paper); min-width: 0; width: 100%;
   border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0 12px; height: 38px; }
 .answers { position: sticky; top: 12px; }

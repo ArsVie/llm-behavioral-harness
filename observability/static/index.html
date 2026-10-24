@@ -17,7 +17,7 @@
         <img class="mark" src="/static/lily.png" alt="" aria-hidden="true">
         <div>
           <h1>Harness observability</h1>
-          <p class="sub" id="root-line">scanning…</p>
+          <p class="sub" id="root-line"></p>
         </div>
       </div>
 
@@ -43,10 +43,10 @@
          card, so a tile that merely re-totals one was folded into the tile
          it qualifies. -->
     <div class="statsline" aria-label="Run statistics">
-      <div class="stat" id="stat-spend"><span class="stat-label">spend &middot; cache hit</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
-      <div class="stat" id="stat-calls"><span class="stat-label">calls</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
-      <div class="stat" id="stat-events"><span class="stat-label">events</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
-      <div class="stat stat-click" id="stat-checks"><span class="stat-label">invariants</span><span class="stat-value">n/a</span><span class="stat-foot"></span></div>
+      <div class="stat" id="stat-spend"><span class="stat-label">spend</span><span class="stat-value">n/a</span></div>
+      <div class="stat" id="stat-calls"><span class="stat-label">calls</span><span class="stat-value">n/a</span></div>
+      <div class="stat" id="stat-events"><span class="stat-label">events</span><span class="stat-value">n/a</span></div>
+      <div class="stat stat-click" id="stat-checks"><span class="stat-label">invariants</span><span class="stat-value">n/a</span></div>
     </div>
   </header>
 
@@ -67,13 +67,6 @@
           <span class="chip chip-tail" id="tail-chip" data-state="off">tail off</span>
         </div>
       </div>
-      <div class="legend-bar">
-        <p class="legend-key" title="tinted cards mark exceptions">
-          <span class="key"><span class="sq sq-warn"></span>warning</span>
-          <span class="key"><span class="sq sq-err"></span>error</span>
-        </p>
-        <p class="panel-foot" id="flow-foot" hidden></p>
-      </div>
       <div class="flow-track" id="flow-track"><p class="flow-empty">no events yet</p></div>
     </section>
 
@@ -92,11 +85,10 @@
             <circle class="ring-track" cx="21" cy="21" r="16"></circle>
             <circle class="ring-fill" id="ring-fill" cx="21" cy="21" r="16"></circle>
           </svg>
-          <div class="ring-center"><strong id="ring-percent">n/a</strong><span>used</span></div>
+          <div class="ring-center"><strong id="ring-percent">n/a</strong></div>
         </div>
         <div class="meter-figures">
           <p class="big" id="pressure-line">no model call yet</p>
-          <p class="sub" id="pressure-sub"></p>
           <div class="bar" id="context-bar" aria-hidden="true"></div>
           <ul class="ctx-rows" id="context-legend"></ul>
         </div>
@@ -105,7 +97,7 @@
       <h3>System prompt blocks</h3>
       <ul class="list dense" id="system-parts"><li class="empty">n/a</li></ul>
 
-      <h3>Tool schemas <span class="hint" id="tools-source"></span></h3>
+      <h3 id="tools-source">Tool schemas</h3>
       <ul class="list dense" id="tool-list"><li class="empty">n/a</li></ul>
     </section>
 
@@ -134,13 +126,10 @@
             <tbody></tbody>
           </table>
         </div>
-        <p class="panel-foot" id="ledger-foot" hidden></p>
       </div>
 
       <div class="view" id="view-surface" hidden>
-        <p class="view-note" id="surface-note"></p>
         <ol class="list surface" id="surface"></ol>
-        <p class="panel-foot" id="surface-foot" hidden></p>
       </div>
 
     </section>
