@@ -9,7 +9,22 @@ import { LiveFace } from "/face/live-face.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const RUN = params.get("run") || "/sprites/runs/krea-v4s1/";
+
+// The selected character's record (harness.character, /api/setup/character):
+// its sprite rows, the ones that are an outfit and a pose she can switch to,
+// and its rooms. ?run=<set url> forces one legacy set and the legacy scenes.
+async function loadCharacter() {
+  if (params.get("run")) return null;
+  try {
+    const list = await (await fetch("/api/setup/characters")).json();
+    if (!list.active) return null;
+    const c = await (await fetch("/api/setup/character?slug=" + encodeURIComponent(list.active))).json();
+    return c.error ? null : c;
+  } catch (e) { return null; }
+}
+const character = await loadCharacter();
+const defaultRow = character?.sprite_sets.find((r) => r.name === character.default_set && r.present);
+const RUN = params.get("run") || defaultRow?.url || "/sprites/runs/krea-v4s1/";
 const REST = "neutral";            // her face between lines
 const POLL_MS = 1200;
 const GAP_MIN = 30;                // a time label before an entry after this many quiet minutes
@@ -55,26 +70,55 @@ try {
 } catch (e) { /* not running */ }
 
 // Scene backdrops (display-only for now): a [bg:name] tag on a row switches
-// the layer behind the sprite. The list lives at runs/scenes/manifest.json.
+// the layer behind the sprite. The rooms are the character's scene
+// backgrounds; without a character, runs/scenes/manifest.json.
 const SCENES = RUN.replace(/[^/]+\/$/, "scenes/");
-let scenes = null;
+let scenes = null;                 // name -> url
 async function loadScenes() {
+  if (!scenes && character) {
+    scenes = Object.fromEntries(character.backgrounds
+      .filter((b) => b.kind === "scene" && b.present).map((b) => [b.name, b.url]));
+  }
   if (!scenes) {
-    try { scenes = (await (await fetch(SCENES + "manifest.json")).json()).scenes || {}; }
-    catch (e) { scenes = {}; }
+    try {
+      const files = (await (await fetch(SCENES + "manifest.json")).json()).scenes || {};
+      scenes = Object.fromEntries(Object.entries(files).map(([n, f]) => [n, SCENES + f]));
+    } catch (e) { scenes = {}; }
   }
   return scenes;
 }
-// The page's default backdrop is the office scene, via the same manifest
-// (the CSS falls back to the old gradient when this fails).
+// The page's default backdrop: the character's default scene, else the
+// office (the CSS falls back to the old gradient when neither loads).
 loadScenes().then((s) => {
-  if (s.office) document.documentElement.style.setProperty("--scene-office", `url("${SCENES}${s.office}")`);
+  const room = s[character?.default_backgrounds?.scene || "office"];
+  if (room) document.documentElement.style.setProperty("--scene-office", `url("${room}")`);
 });
 async function applyScene(name) {
   if (!face) return;
   const s = await loadScenes();
-  const file = s[name];
-  face.setScene(file ? SCENES + file : null);
+  face.setScene(s[name] || null);
+}
+
+// Her look: [outfit:name] / [pose:name] on a row switch to the character's
+// sprite row for that outfit and pose, and she keeps it until she changes it.
+// A pose the outfit has no row for leaves her as she is; a new outfit keeps
+// the pose when it has one, else takes the outfit's first.
+let look = { outfit: defaultRow?.outfit || null, pose: defaultRow?.pose || null, row: defaultRow?.name };
+function lookRow(from, outfit, pose) {
+  const rows = (character?.sprite_sets || []).filter((r) => r.present && r.outfit);
+  const exact = (o, p) => rows.find((r) => r.outfit === o && r.pose === p);
+  const o = outfit || from.outfit;
+  if (o === from.outfit) return exact(o, pose || from.pose) || null;
+  return exact(o, pose || from.pose) || rows.find((r) => r.outfit === o) || null;
+}
+async function applyLook(outfit, pose, row = null) {
+  if (!face || !(outfit || pose || row)) return;
+  row = row || lookRow(look, outfit, pose);
+  if (!row || row.name === look.row) return;
+  try {
+    await face.setLook(await (await fetch(row.url + "manifest.json")).json(), row.url);
+    look = { outfit: row.outfit, pose: row.pose, row: row.name };
+  } catch (e) { /* the row's manifest did not load: she stays as she is */ }
 }
 
 async function faceFor(text, context) {
@@ -356,6 +400,7 @@ async function speakNext() {
       if (face) {
         face.setBlush(row.blush || null);
         if (row.scene) await applyScene(row.scene);
+        await applyLook(row.outfit, row.pose);
         face.setExpression(expr, 180);
         await new Promise((ok) => setTimeout(ok, 220));
       }
@@ -380,6 +425,7 @@ async function speakNext() {
       if (face) {
         face.setBlush(row.blush || null);
         if (row.scene) await applyScene(row.scene);
+        await applyLook(row.outfit, row.pose);
       }
       const mouth = (async () => {
         if (!face) return;
@@ -439,6 +485,17 @@ async function pollHistory() {
     rows.push(m);
     if (m.src === "e") cursorEv = Math.max(cursorEv, m.id);
     else cursor = Math.max(cursor, m.id);
+  }
+  if (!loaded) {
+    // the first load is not played: her tags are walked in order and the
+    // look they end on is put on directly
+    let at = look, end = null;
+    for (const m of rows) {
+      if (m.who !== "her" || !(m.outfit || m.pose)) continue;
+      const row = lookRow(at, m.outfit, m.pose);
+      if (row) { end = row; at = { outfit: row.outfit, pose: row.pose, row: row.name }; }
+    }
+    if (end) await applyLook(null, null, end);
   }
   flush();
   if (!loaded) { loaded = true; $("log").scrollTop = $("log").scrollHeight; }

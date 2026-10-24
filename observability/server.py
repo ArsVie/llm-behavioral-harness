@@ -23,8 +23,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from harness import character as characters
+from harness.cards import CardError, load_card, render_core
 from harness.channels import web
-from observability import chat, reader, study, wire
+from observability import chat, reader, run_setup, study, wire
 from observability.calls import envelope_of
 from observability.db import rows as db_rows
 
@@ -56,6 +58,12 @@ _BACKDROP_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 #: directories under it are served.
 AMADEUS_DIR: Path = Path.home() / "amadeus"
 _AMADEUS_SERVED = ("face", "sprites")
+
+#: A character's assets are served under this prefix, resolved through the
+#: character registry (``harness.character``): ``/characters/<slug>/sprites/
+#: <row>/<file>`` and ``/characters/<slug>/backgrounds/<name>``. The legacy
+#: amadeus paths above keep serving the same files.
+CHARACTERS_PREFIX = "/characters/"
 
 #: The pages, by path.
 _PAGES = {"/": "index.html", "/debug": "index.html",
@@ -144,6 +152,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.split("/")[1] in _AMADEUS_SERVED:
             self._send_amadeus(path.lstrip("/"))
             return
+        if path.startswith(CHARACTERS_PREFIX):
+            self._send_character_asset(path[len(CHARACTERS_PREFIX):])
+            return
         if path == "/api/chat/history":
             self._chat_history(self._params())
             return
@@ -169,6 +180,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/run/stream": self._stream,
                 "/api/study/day": self._study_day,
                 "/api/backdrops": self._backdrops,
+                "/api/setup/characters": self._characters,
+                "/api/setup/character": self._character,
+                "/api/setup/run": self._setup_run,
             }
             handler = routes.get(path)
             if handler is None:
@@ -222,6 +236,98 @@ class Handler(BaseHTTPRequestHandler):
     def _send_amadeus(self, rel: str) -> None:
         root = AMADEUS_DIR.resolve()
         self._send_file(root / rel, tuple(root / d for d in _AMADEUS_SERVED))
+
+    def _send_character_asset(self, rest: str) -> None:
+        """A sprite frame or background of a registered character.
+
+        The slug, the sprite row and the background name are looked up in the
+        registry; only the file path inside one sprite row comes from the URL,
+        and it must resolve inside that row's directory.
+        """
+        slug, _, rest = rest.partition("/")
+        kind, _, rest = rest.partition("/")
+        try:
+            found = characters.load_character(slug)
+        except characters.CharacterError:
+            self._send_json({"error": "no such character"}, status=404)
+            return
+        if kind == "sprites":
+            row_name, _, rel = rest.partition("/")
+            row = found.sprite_set(row_name)
+            if row is None or not rel:
+                self._send_json({"error": "no such asset"}, status=404)
+                return
+            root = row.dir.resolve()
+            self._send_file(root / rel, (root,))
+            return
+        if kind == "backgrounds":
+            background = found.background(rest)
+            if background is not None:
+                target = background.file.resolve()
+                self._send_file(target, (target.parent,))
+                return
+        self._send_json({"error": "no such asset"}, status=404)
+
+    def _characters(self, params: dict[str, str]) -> None:
+        """Every registered character, and the ones whose record is broken."""
+        found, errors = characters.list_characters()
+        active = characters.active_slug()
+        self._send_json({
+            "root": str(characters.characters_dir()),
+            "active": active,
+            "characters": [{"slug": c.slug, "name": c.name, "active": c.slug == active,
+                            "default_set": c.default_set,
+                            "sprite_sets": [s.name for s in c.sprite_sets],
+                            "backgrounds": len(c.backgrounds)} for c in found],
+            "errors": errors,
+        })
+
+    def _character(self, params: dict[str, str]) -> None:
+        """One character with every asset url resolved."""
+        try:
+            found = characters.load_character(params.get("slug", ""))
+        except characters.CharacterError as exc:
+            self._send_json({"error": str(exc)}, status=404)
+            return
+        base = f"{CHARACTERS_PREFIX}{found.slug}"
+        faces = None
+        if found.faces_file is not None:
+            try:
+                faces = [{"name": n, "description": d}
+                         for n, d in characters.load_faces(found.faces_file)]
+            except characters.CharacterError as exc:
+                faces = {"error": str(exc)}
+        try:
+            card = load_card(found.persona)
+            rendered = render_core(card)
+            persona = {"file": found.persona.name, "core": rendered.core,
+                       "fields": [{"field": n.field_name, "chars": n.chars, "used": n.used,
+                                   "reason": n.reason} for n in rendered.notes]}
+        except CardError as exc:
+            persona = {"file": found.persona.name, "error": str(exc)}
+        self._send_json({
+            "slug": found.slug,
+            "name": found.name,
+            "active": found.slug == characters.active_slug(),
+            "persona": persona,
+            "faces": faces,
+            "default_set": found.default_set,
+            "sprite_sets": [{"name": s.name, "of": s.of, "label": s.label,
+                             "outfit": s.outfit, "pose": s.pose,
+                             "url": f"{base}/sprites/{s.name}/",
+                             "present": (s.dir / "manifest.json").is_file()}
+                            for s in found.sprite_sets],
+            "default_backgrounds": dict(found.default_backgrounds),
+            "backgrounds": [{"name": b.name, "kind": b.kind,
+                             "url": f"{base}/backgrounds/{b.name}",
+                             "present": b.file.is_file()}
+                            for b in found.backgrounds],
+        })
+
+    def _setup_run(self, params: dict[str, str]) -> None:
+        """The live launcher and its run."""
+        self._send_json(run_setup.run_payload(self.state.root,
+                                              context_window=self.state.context_window))
 
     def _send_static(self, name: str) -> None:
         self._send_file(STATIC_DIR / name, (STATIC_DIR,))

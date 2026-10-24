@@ -96,6 +96,8 @@ from harness.faces import (
     face_from_continuation,
     face_tag_enabled,
     mod_blush,
+    mod_outfit,
+    mod_pose,
     mod_scene,
     split_face,
     split_face_mods,
@@ -3926,6 +3928,7 @@ class Session(NegotiationMixin):
         self._call_face = None
         self._call_blush = None
         self._call_scene = None
+        self._call_look = (None, None)
         try:
             for piece in self.client.chat_stream(
                 messages, system=stable, max_tokens=max_tokens,
@@ -3938,11 +3941,14 @@ class Session(NegotiationMixin):
                 piece = facecut.feed(piece)
                 if facecut.face is not None and (self._call_face is None
                                                  or facecut.blush != self._call_blush
-                                                 or facecut.scene != self._call_scene):
+                                                 or facecut.scene != self._call_scene
+                                                 or (facecut.outfit, facecut.pose) != self._call_look):
                     self._call_face = self._call_face or facecut.face
                     self._call_blush = facecut.blush
                     self._call_scene = facecut.scene
-                    yield FaceEvent(facecut.face, facecut.blush, facecut.scene)
+                    self._call_look = (facecut.outfit, facecut.pose)
+                    yield FaceEvent(facecut.face, facecut.blush, facecut.scene,
+                                    facecut.outfit, facecut.pose)
                 buf += piece
                 cut = _call_markup_at(buf)
                 if cut is not None:
@@ -3960,7 +3966,8 @@ class Session(NegotiationMixin):
                     later, later_mods, sentence = split_face_mods(sentence)
                     if later is not None:
                         self._call_face = self._call_face or later
-                        yield FaceEvent(later, mod_blush(later_mods), mod_scene(later_mods))
+                        yield FaceEvent(later, mod_blush(later_mods), mod_scene(later_mods),
+                                        mod_outfit(later_mods), mod_pose(later_mods))
                     sentence = sentence.strip()
                     if not sentence:
                         continue
@@ -3972,7 +3979,8 @@ class Session(NegotiationMixin):
             later, later_mods, buf = split_face_mods(buf)
             if later is not None:
                 self._call_face = self._call_face or later
-                yield FaceEvent(later, mod_blush(later_mods), mod_scene(later_mods))
+                yield FaceEvent(later, mod_blush(later_mods), mod_scene(later_mods),
+                                mod_outfit(later_mods), mod_pose(later_mods))
             if buf.strip() and not (cancel is not None and cancel.is_set()):
                 spoken.append(buf.strip())
                 yield buf.strip()

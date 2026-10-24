@@ -27,6 +27,7 @@ from harness.persona import (
     build_persona,
 )
 from harness.cards import card_core
+from harness.character import active_character
 from harness.persona_file import load_authored_core
 from harness.routine_setup import build_routine_catalog
 
@@ -158,7 +159,10 @@ def ensure_companion_initialized(
     # persona file, on warm starts too. His display name is read first: a
     # card's `{{user}}` slots render as his name, not as a pronoun.
     profile = _resolve_user_profile(store, user, config)
-    voice = card_core(logger=logger, user_ref=profile.name)
+    # A selected character's card wins over the card and file settings.
+    character = active_character(logger=logger)
+    voice = card_core(character.persona if character else None,
+                      logger=logger, user_ref=profile.name)
     if voice is None:
         voice = load_authored_core(logger=logger)
     persona = store.load_persona() if hasattr(store, "load_persona") else None

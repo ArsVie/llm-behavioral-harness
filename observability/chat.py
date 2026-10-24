@@ -31,7 +31,8 @@ from pathlib import Path
 from typing import Any
 
 from harness import images
-from harness.faces import mod_blush, mod_scene, paragraph_faces, split_face_mods
+from harness.faces import (mod_blush, mod_outfit, mod_pose, mod_scene, paragraph_faces,
+                           split_face_mods)
 from harness.prompts import (CALL_END_ROW, CALL_HUNG_UP_RINGING_ROW,
                              CALL_START_ROW)
 from observability.calls import stamp
@@ -227,7 +228,7 @@ def history(conn: sqlite3.Connection, anchor: Any, *, after: int = 0,
         # paragraph can carry its own: the page shows the text and plays each
         # paragraph's face instead of guessing one
         faces: list[str | None] = []
-        face, text, blush, scene = None, r[2], None, None
+        face, text, blush, scene, outfit, pose = None, r[2], None, None, None, None
         if r[1] == "assistant":
             parts = paragraph_faces(r[2] or "")
             faces = [f for f, _ in parts]
@@ -235,10 +236,11 @@ def history(conn: sqlite3.Connection, anchor: Any, *, after: int = 0,
             blush = mod_blush(mods)
             blush = blush.split(":", 1)[1] if blush else None
             scene = mod_scene(mods)
+            outfit, pose = mod_outfit(mods), mod_pose(mods)
             text = "\n\n".join(t for _, t in parts)
         entry = {"src": "m", "id": r[0], "who": "him" if r[1] == "user" else "her",
                  "text": text, "face": face, "faces": faces, "blush": blush,
-                 "scene": scene,
+                 "scene": scene, "outfit": outfit, "pose": pose,
                  "at": stamp(anchor, r[3]), "proactive": bool(r[4]),
                  "photos": images.of({"meta": r[5]})}
         window = _window_for(windows, r[0], r[3])

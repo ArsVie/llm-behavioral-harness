@@ -21,8 +21,11 @@ from harness.faces import (
     FaceCut,
     FaceEvent,
     face_from_continuation,
+    mod_outfit,
+    mod_pose,
     paragraph_faces,
     split_face,
+    split_face_mods,
     strip_face,
     with_face,
 )
@@ -90,6 +93,23 @@ def test_face_cut_across_chunks(pieces):
 def test_face_cut_swallows_an_article_too(pieces):
     """The streaming cut holds ``[a sof`` open and still reads the face."""
     assert _cut(pieces) == ("soft", "hi")
+
+
+@pytest.mark.parametrize("pieces", [
+    ["[smug][outfit:pajamas][pose:hand_chest] Oh."],
+    ["[smug]", "[out", "fit:paja", "mas]", "[pose:hand_", "chest]", " Oh."],
+])
+def test_face_cut_reads_an_outfit_and_a_pose_and_cuts_them(pieces):
+    cut = FaceCut()
+    out = "".join(cut.feed(p) for p in pieces) + cut.flush()
+    assert (cut.face, cut.outfit, cut.pose, out) == ("smug", "pajamas", "hand_chest", "Oh.")
+
+
+def test_outfit_and_pose_tags_never_reach_him():
+    reply = "[smug][outfit:study] Fine.\n\n[soft][pose:hands_back] There."
+    face, mods, _ = split_face_mods(reply)
+    assert (face, mod_outfit(mods), mod_pose(mods)) == ("smug", "study", None)
+    assert strip_face(reply) == "Fine.\n\nThere."
 
 
 @pytest.mark.parametrize("pieces, text", [
