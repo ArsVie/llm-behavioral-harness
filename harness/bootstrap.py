@@ -26,6 +26,8 @@ from harness.persona import (
     ROUTINE_CATALOG,
     build_persona,
 )
+from harness.cards import card_core
+from harness.character import active_character
 from harness.persona_file import load_authored_core
 from harness.routine_setup import build_routine_catalog
 
@@ -153,10 +155,17 @@ def ensure_companion_initialized(
         graph = build_catalog()
 
     # 1. Identity: the persona row is the bootstrap-complete marker. The
-    # authored voice comes from the configured persona file, on warm starts too.
-    voice = load_authored_core(logger=logger)
-    persona = store.load_persona() if hasattr(store, "load_persona") else None
+    # authored voice comes from the configured character card, else the
+    # persona file, on warm starts too. His display name is read first: a
+    # card's `{{user}}` slots render as his name, not as a pronoun.
     profile = _resolve_user_profile(store, user, config)
+    # A selected character's card wins over the card and file settings.
+    character = active_character(logger=logger)
+    voice = card_core(character.persona if character else None,
+                      logger=logger, user_ref=profile.name)
+    if voice is None:
+        voice = load_authored_core(logger=logger)
+    persona = store.load_persona() if hasattr(store, "load_persona") else None
     if persona is None:
         cfg = config if config is not None else OnboardingConfig()
         # Onboarding's aux calls reach the ledger like any other; the clock is

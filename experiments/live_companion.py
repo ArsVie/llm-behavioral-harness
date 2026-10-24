@@ -60,6 +60,7 @@ from harness.bootstrap import (
     DEFAULT_USER_NAME,
     ensure_companion_initialized,
 )
+from harness.character import active_character
 from harness.client import OpenAICompatibleClient
 from harness.clock import VirtualClock
 from harness.credentials import load_env_file
@@ -192,6 +193,9 @@ def bootstrap(store: SQLiteStore, seed: int, client=None) -> None:
         logger=lambda line: print(f"[setup] {line}", flush=True),
     )
     name = (os.environ.get(COMPANION_NAME_ENV) or "").strip()
+    if not name:
+        character = active_character()
+        name = character.name if character else ""
     if name:
         rename_companion(store, name)
 

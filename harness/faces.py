@@ -16,17 +16,20 @@ chars twice; uncapped it wrote ~76). See ``Session._face_for_untagged``.
 
 Modifier tags may follow the face tag: ``[smug][blush]`` raises the blush,
 ``[blush:off]`` clears it (``[blush:light]`` explicit; bare ``[blush]`` is
-strong). A modifier changes a layer, not the face; ``split_face_mods``
-returns them and every stripper removes them too.
+strong); ``[bg:cafe]`` changes the room, ``[outfit:pajamas]`` and
+``[pose:hand_chest]`` the sprite row (``harness.character`` rows that name an
+outfit and a pose). A modifier changes a layer, not the face;
+``split_face_mods`` returns them and every stripper removes them too.
 """
 
 from __future__ import annotations
 
 import re
 
+from harness.character import active_faces, active_stage
 from harness.env import env_bool
 
-#: The 19 taggable faces of her sprite set (amadeus sprites/runs/krea-v4s1),
+#: The built-in vocabulary: the 19 taggable faces of her sprite set (amadeus sprites/runs/krea-v4s1),
 #: each described by what the drawn face shows and then the feeling it
 #: carries. Rewritten 2026-10-03 from the images: the earlier rubrics named
 #: situations ("scolding him", "pretending not to care", "overwhelmed by
@@ -36,7 +39,7 @@ from harness.env import env_bool
 #: the first intimate scene had no wanting face, so 20 of 33 tags went to
 #: flustered. Six mood faces (soft, annoyed, caught, sleepy, afterglow,
 #: cocky) joined 2026-10-04.
-FACES: tuple[tuple[str, str], ...] = (
+BUILTIN_FACES: tuple[tuple[str, str], ...] = (
     ("smug", "half-lidded, small closed smile; pleased, teasing"),
     ("neutral", "level eyes, flat mouth; matter-of-fact"),
     ("smile", "soft closed smile; warm, content"),
@@ -57,20 +60,49 @@ FACES: tuple[tuple[str, str], ...] = (
     ("afterglow", "almost-closed eyes, satisfied smile, deep blush; spent"),
     ("cocky", "narrowed knowing eyes, crooked smirk, one brow raised"),
 )
+#: The vocabulary in force: the selected character's ``faces.json`` when it
+#: has one (``harness.character``), else the built-ins. Read once at import,
+#: like every other part of the stable prefix: a change lands at the next start.
+FACES: tuple[tuple[str, str], ...] = active_faces() or BUILTIN_FACES
 NAMES: frozenset[str] = frozenset(n for n, _ in FACES)
 
+#: The ``[bg:]`` rooms when no character is selected (the scenes of amadeus
+#: sprites/runs/scenes, in the order the instruction has always listed them).
+BUILTIN_SCENES: tuple[str, ...] = (
+    "bedroom", "bedroom_morning", "cafe", "night_city", "city_day", "gym", "school", "office")
+
+
+def face_instruction(faces: tuple[tuple[str, str], ...], scenes: tuple[str, ...],
+                     wardrobe: dict[str, tuple[str, ...]]) -> str:
+    """The sprite instruction for a face vocabulary, its rooms and its wardrobe.
+
+    The wardrobe sentence is there only when she has more than one look to
+    switch between, so a character with one sprite row reads exactly what
+    she read before outfits existed."""
+    text = ("Sprite: start every reply with the face you make while saying it, in "
+            "brackets, like `[smug]`, then the reply. If your face changes partway, "
+            "open the next paragraph with its own tag, like `[soft]`; untagged "
+            "paragraphs keep the face before them. The tags are stripped before he "
+            "sees them.")
+    if scenes:
+        text += (f" You can also change the room around you with `[bg:{scenes[0]}]` "
+                 f"({', '.join(scenes)}; `[bg:off]` clears it).")
+    if sum(len(poses) for poses in wardrobe.values()) > 1:
+        outfit = list(wardrobe)[-1]
+        listed = "; ".join(f"{o}: {', '.join(p)}" for o, p in wardrobe.items())
+        text += (f" Change what you wear with `[outfit:{outfit}]` and how you stand "
+                 f"with `[pose:{wardrobe[outfit][-1]}]` ({listed}); you stay as you "
+                 "are until you change it.")
+    return text + " Names:\n" + "\n".join(f"- {n}: {r}" for n, r in faces)
+
+
 #: Appended to the system prompt when the tag is on (the wording tested in
-#: amadeus/expression/tag_placement.py).
-FACE_INSTRUCTION = (
-    "Sprite: start every reply with the face you make while saying it, in "
-    "brackets, like `[smug]`, then the reply. If your face changes partway, "
-    "open the next paragraph with its own tag, like `[soft]`; untagged "
-    "paragraphs keep the face before them. The tags are stripped before he "
-    "sees them. You can also change the room around you with "
-    "`[bg:bedroom]` (bedroom, bedroom_morning, cafe, night_city, city_day, "
-    "gym, school, office; `[bg:off]` clears it). Names:\n"
-    + "\n".join(f"- {n}: {r}" for n, r in FACES)
-)
+#: amadeus/expression/tag_placement.py). The rooms and the wardrobe are the
+#: selected character's (``harness.character``), read once at import.
+_STAGE = active_stage()
+SCENES: tuple[str, ...] = _STAGE[0] if _STAGE is not None else BUILTIN_SCENES
+WARDROBE: dict[str, tuple[str, ...]] = _STAGE[1] if _STAGE is not None else {}
+FACE_INSTRUCTION = face_instruction(FACES, SCENES, WARDROBE)
 
 #: The fallback's assistant prefix after her reply.
 FALLBACK_PREFIX = "\n\nSprite:"
@@ -88,7 +120,8 @@ _LEAD = re.compile(
 #: out as its own message, a face of its own (41 of 60 replies on the live
 #: run, 2026-09-30). Modifiers riding a line-opening face tag are cut with
 #: it; a line opening with a bare modifier is cut by ``_LINE_MOD``.
-_MOD_BODY = r"(?:blush(?::\s*(?:off|light|strong)\s*)?|bg\s*:\s*[A-Za-z][A-Za-z0-9_-]*)"
+_MOD_BODY = (r"(?:blush(?::\s*(?:off|light|strong)\s*)?"
+             r"|(?:bg|outfit|pose)\s*:\s*[A-Za-z][A-Za-z0-9_-]*)")
 _MOD_TAIL = rf"(?:\[\s*{_MOD_BODY}\s*\][`*]*[ \t]*)*"
 _LINE_TAG = re.compile(r"(?m)^[ \t]*[`*]*\[\s*" + _ARTICLE
                        + r"([A-Za-z]+)\s*\][`*]*[ \t]*" + _MOD_TAIL)
@@ -122,6 +155,8 @@ def with_call_face_rule(row: str) -> str:
 
 #: Blush modifier levels (``[blush]`` alone is strong).
 BLUSH_LEVELS = ("off", "light", "strong")
+#: The modifiers that name something: a room, an outfit, a pose.
+NAMED_MODS = ("bg", "outfit", "pose")
 
 
 def _lead_tags(text: str) -> tuple[str | None, tuple[str, ...], str]:
@@ -144,8 +179,8 @@ def _lead_tags(text: str) -> tuple[str | None, tuple[str, ...], str]:
             face = name
         elif name == "blush" and (value is None or value in BLUSH_LEVELS):
             mods.append(f"blush:{value or 'strong'}")
-        elif name == "bg" and value:
-            mods.append(f"bg:{value.lower()}")
+        elif name in NAMED_MODS and value:
+            mods.append(f"{name}:{value}")
         else:
             break
         rest = rest[m.end():]
@@ -162,9 +197,23 @@ def mod_blush(mods: tuple[str, ...]) -> str | None:
     return next((m for m in reversed(mods) if m.startswith("blush:")), None)
 
 
+def _mod_named(mods: tuple[str, ...], kind: str) -> str | None:
+    return next((m.split(":", 1)[1] for m in reversed(mods) if m.startswith(kind + ":")), None)
+
+
 def mod_scene(mods: tuple[str, ...]) -> str | None:
     """The last scene modifier in a tag run (``"bedroom"``, ``"off"``) or None."""
-    return next((m.split(":", 1)[1] for m in reversed(mods) if m.startswith("bg:")), None)
+    return _mod_named(mods, "bg")
+
+
+def mod_outfit(mods: tuple[str, ...]) -> str | None:
+    """The last outfit modifier in a tag run (``"pajamas"``) or None."""
+    return _mod_named(mods, "outfit")
+
+
+def mod_pose(mods: tuple[str, ...]) -> str | None:
+    """The last pose modifier in a tag run (``"hand_chest"``) or None."""
+    return _mod_named(mods, "pose")
 
 
 def split_face(text: str) -> tuple[str | None, str]:
@@ -218,7 +267,7 @@ def face_from_continuation(text: str) -> str | None:
 
 _MOD_COMPACT = re.compile(
     r"^\s*[`*]*\[\s*(?:blush\s*(?::\s*(off|light|strong)\s*)?"
-    r"|bg\s*:\s*([A-Za-z][A-Za-z0-9_-]*))\s*\][`*]*[ \t]*\n?[ \t]*", re.I)
+    r"|(bg|outfit|pose)\s*:\s*([A-Za-z][A-Za-z0-9_-]*))\s*\][`*]*[ \t]*\n?[ \t]*", re.I)
 
 
 def _mod_at(s: str) -> tuple[str, str] | None:
@@ -227,7 +276,7 @@ def _mod_at(s: str) -> tuple[str, str] | None:
     if not m:
         return None
     if m.group(2):
-        return f"bg:{m.group(2).lower()}", s[m.end():]
+        return f"{m.group(2).lower()}:{m.group(3).lower()}", s[m.end():]
     level = m.group(1).lower() if m.group(1) else "strong"
     return f"blush:{level}", s[m.end():]
 
@@ -243,8 +292,9 @@ def _mod_could_open(s: str) -> bool:
     if any(full.startswith(inner) for full in
            ("blush]", "blush:off]", "blush:light]", "blush:strong]")):
         return True
-    return "bg:".startswith(inner) or (inner.startswith("bg:")
-                                       and re.fullmatch(r"[a-z0-9_-]*", inner[3:]) is not None)
+    return any(f"{kind}:".startswith(inner) or (
+        inner.startswith(f"{kind}:") and re.fullmatch(r"[a-z0-9_-]*", inner[len(kind) + 1:]) is not None)
+        for kind in NAMED_MODS)
 
 
 class FaceCut:
@@ -262,6 +312,8 @@ class FaceCut:
         self.face: str | None = None
         self.blush: str | None = None
         self.scene: str | None = None
+        self.outfit: str | None = None
+        self.pose: str | None = None
         self._buf = ""
         self._done = False
         self._trim = False
@@ -288,8 +340,8 @@ class FaceCut:
                     self.face = name
                 elif name == "blush" and (value is None or value in BLUSH_LEVELS):
                     self.blush = f"blush:{value or 'strong'}"
-                elif name == "bg" and value:
-                    self.scene = f"bg:{value.lower()}"
+                elif name in NAMED_MODS and value:
+                    setattr(self, "scene" if name == "bg" else name, value)
                 else:
                     return self._release(self._buf)  # unknown tag: her text
                 self._buf = self._buf[m.end():]
@@ -324,21 +376,19 @@ class FaceCut:
 class FaceEvent:
     """What ``Session.call_turn`` yields, once, when the reply's tags close:
     the call server sends it as ``{"face": name}`` ahead of the sentences
-    (``blush`` / ``scene`` ride along when a modifier was given). Anything
-    else a call turn yields is a sentence (``str``)."""
+    (``blush`` / ``scene`` / ``outfit`` / ``pose`` ride along when a modifier
+    was given). Anything else a call turn yields is a sentence (``str``)."""
 
-    __slots__ = ("face", "blush", "scene")
+    __slots__ = ("face", "blush", "scene", "outfit", "pose")
 
-    def __init__(self, face: str, blush: str | None = None,
-                 scene: str | None = None) -> None:
+    def __init__(self, face: str, blush: str | None = None, scene: str | None = None,
+                 outfit: str | None = None, pose: str | None = None) -> None:
         self.face = face
         self.blush = blush
         self.scene = scene
+        self.outfit = outfit
+        self.pose = pose
 
     def __repr__(self) -> str:
-        parts = [repr(self.face)]
-        if self.blush:
-            parts.append(repr(self.blush))
-        if self.scene:
-            parts.append(repr(self.scene))
+        parts = [repr(self.face)] + [repr(v) for v in (self.blush, self.scene, self.outfit, self.pose) if v]
         return f"FaceEvent({', '.join(parts)})"

@@ -360,6 +360,10 @@ def _make_handler(host):
                         event["blush"] = blush
                     if face is not None and scene:
                         event["scene"] = scene
+                    for key in ("outfit", "pose"):
+                        value = getattr(sentence, key, None)
+                        if face is not None and value:
+                            event[key] = value
                     if not send(event):
                         cancel.set()     # he closed the stream: stop generating
                 if not cancel.is_set():
