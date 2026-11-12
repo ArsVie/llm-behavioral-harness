@@ -33,7 +33,7 @@ from typing import Any
 from harness import character as characters
 from harness.cards import CardError, load_card, render_core
 from harness.channels import web
-from observability import chat, reader, run_setup, study, wire
+from observability import chat, demo, reader, run_setup, study, wire
 from observability.calls import envelope_of
 from observability.db import rows as db_rows
 
@@ -83,6 +83,14 @@ _CHAT_WRITES = {"/api/chat/send": "/web/send", "/api/chat/command": "/web/comman
 SETUP_BODY_MAX = 48 * 1024 * 1024
 
 
+#: What demo mode serves: the Debug page, its assets and the run read model.
+_DEMO_PREFIXES = ("/static/", "/api/run", "/api/study/")
+
+
+def _in_demo(path: str) -> bool:
+    return path in ("/", "/debug") or path.startswith(_DEMO_PREFIXES)
+
+
 class SetupError(ValueError):
     """A setup write the request itself got wrong (400)."""
 
@@ -90,9 +98,12 @@ class SetupError(ValueError):
 class AppState:
     """Configuration shared by every request handler."""
 
-    def __init__(self, root: Path, context_window: int) -> None:
+    def __init__(self, root: Path, context_window: int, demo: bool = False) -> None:
         self.root = root
         self.context_window = context_window
+        #: Demo mode: the Debug page alone, every response scrubbed
+        #: (``observability.demo``).
+        self.demo = demo
 
     def resolve_run(self, raw: str | None) -> reader.RunRef | None:
         """Map a request's ``id`` onto a discovered run, or None.
@@ -105,7 +116,8 @@ class AppState:
             return runs[0] if runs else None
         wanted = Path(raw).resolve()
         for ref in reader.find_runs(self.root):
-            if ref.path.resolve() == wanted:
+            # Demo mode hands the page a run's label in place of its path.
+            if ref.path.resolve() == wanted or (self.demo and ref.label == raw):
                 return ref
         return None
 
@@ -141,6 +153,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_json(self, payload: Any, status: int = 200) -> None:
+        if self.state.demo:
+            payload = demo.scrub(payload)
         self._send(status, _json_bytes(payload), "application/json; charset=utf-8")
 
     def _params(self) -> dict[str, str]:
@@ -157,6 +171,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if self.state.demo and not _in_demo(path):
+            self._send_json({"error": "not served in demo mode"}, status=404)
+            return
         if path in _PAGES:
             self._send_static(_PAGES[path])
             return
@@ -212,6 +229,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlparse(self.path).path.rstrip("/")
+        if self.state.demo:
+            self._send_json({"error": "not served in demo mode"}, status=404)
+            return
         if path.startswith("/api/setup/"):
             self._setup_write(path)
             return
@@ -561,7 +581,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(reader.runs_payload(
             self.state.root,
             context_window=self.state.context_window,
-            include_all=params.get("all") == "1",
+            # A demo root holds copies no launcher points at.
+            include_all=self.state.demo or params.get("all") == "1",
         ))
 
     def _run(self, params: dict[str, str]) -> None:
@@ -651,6 +672,9 @@ class Handler(BaseHTTPRequestHandler):
         if text is None:
             self._send_json({"error": "no such wire dump"}, status=404)
             return
+        if self.state.demo:
+            # The dump is the request as it went out: scrubbed like the rest.
+            text = demo.scrub(text, "wire")
         self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8")
 
     def _stream(self, params: dict[str, str]) -> None:
@@ -669,7 +693,8 @@ class Handler(BaseHTTPRequestHandler):
         while time.monotonic() < deadline:
             probe = self._probe(ref)
             if probe != last:
-                self.wfile.write(f"data: {json.dumps(probe)}\n\n".encode())
+                shown = demo.scrub(probe) if self.state.demo else probe
+                self.wfile.write(f"data: {json.dumps(shown)}\n\n".encode())
                 self.wfile.flush()
                 last = probe
             time.sleep(STREAM_INTERVAL_S)
@@ -698,9 +723,10 @@ class ObservabilityServer(ThreadingHTTPServer):
 
 def serve(host: str = "127.0.0.1", port: int = 8788, *,
           root: Path | None = None, context_window: int = reader.DEFAULT_CONTEXT_WINDOW,
-          announce: bool = True) -> ObservabilityServer:
+          announce: bool = True, demo: bool = False) -> ObservabilityServer:
     """Start the server (already bound); the caller decides when to block."""
-    state = AppState(root=root or reader.repo_root(), context_window=context_window)
+    state = AppState(root=root or reader.repo_root(), context_window=context_window,
+                     demo=demo)
     server = ObservabilityServer((host, port), state)
     if announce:
         print(f"harness observability → http://{host}:{server.server_address[1]}", flush=True)

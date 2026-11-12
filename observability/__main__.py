@@ -25,11 +25,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="checkout to scan for run databases (default: this repo)")
     parser.add_argument("--context-window", type=int, default=reader.DEFAULT_CONTEXT_WINDOW,
                         help="model context window in tokens, for the occupancy meter")
+    parser.add_argument("--demo", action="store_true",
+                        help="serve the Debug page alone with every response scrubbed: "
+                             "numbers stay, prompt and message text becomes filler")
     args = parser.parse_args(argv)
 
     server = serve(host=args.host, port=args.port,
                    root=Path(args.root) if args.root else reader.repo_root(),
-                   context_window=args.context_window)
+                   context_window=args.context_window, demo=args.demo)
     host, port = server.server_address[:2]
     print(f"serving {args.root or reader.repo_root()}", flush=True)
     print(f"open http://{host}:{port}", flush=True)

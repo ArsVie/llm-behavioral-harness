@@ -140,7 +140,7 @@ function tickLiveness() {
   }
   chip.title = liveness.processUp
     ? `pid ${liveness.pid} is running; the database is opened read-only`
-    : "no live_companion process serves this database";
+    : "no agent process serves this database";
 }
 
 setInterval(tickLiveness, 1000);
@@ -1022,19 +1022,19 @@ const study = {
 };
 
 const PANELS = [
-  { key: "mood", label: "Mood" },
-  { key: "rhythm", label: "Rhythm" },
-  { key: "contact", label: "Contact" },
+  { key: "mood", label: "Quality" },
+  { key: "rhythm", label: "Load" },
+  { key: "contact", label: "Traffic" },
 ];
 
 /* One line per panel, in the app's own voice: a chart the reader has to
    decode from the project's vocabulary has already failed. */
 const PANEL_NOTE = {
   // The mood trend's window comes from the payload, never a literal here.
-  mood: (view) => "her mood each day, on the phase she was in | the dashed "
-    + `line is her ${(view && view.mood_series && view.mood_series.window) || 7}-day trend`,
-  rhythm: () => "her energy across the day, one curve per cycle phase lived, with each reach-out at its hour on its day's curve",
-  contact: () => "one mark per message, at its hour | you wrote, she replied, or she reached out first",
+  mood: (view) => "the quality score each day, on the regime it was in | the dashed "
+    + `line is its ${(view && view.mood_series && view.mood_series.window) || 7}-day trend`,
+  rhythm: () => "expected load across the day, one curve per regime, with each agent-initiated message at its hour on its day's curve",
+  contact: () => "one mark per message, at its hour | user wrote, agent replied, or agent initiated",
 };
 
 const WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
@@ -1083,6 +1083,13 @@ const PHASE_TONE = {
   luteal_early: ["var(--lav-soft)", "var(--lav)"],
   luteal_late: ["var(--plum-soft)", "var(--plum)"],
 };
+/* Demo mode (observability/demo.py) serves the regimes under neutral names. */
+const REGIME_ALIAS = {
+  baseline: "menstrual", ramp_up: "follicular", peak: "ovulatory",
+  steady: "luteal_early", wind_down: "luteal_late",
+};
+for (const [alias, phase] of Object.entries(REGIME_ALIAS)) PHASE_TONE[alias] = PHASE_TONE[phase];
+
 
 function phaseTone(label) {
   return PHASE_TONE[label] || ["var(--grey-soft)", "var(--grey)"];
@@ -1303,9 +1310,9 @@ function renderCalendar() {
     host.append(dayChart(view));
     const keys = statusKeys(new Set(view.agenda.map((item) => item.status)));
     keys.push(
-      ["you", swatch("var(--ink)")],
-      ["her", swatch("var(--sky)")],
-      ["reach-out", swatch("var(--rose)")],
+      ["user", swatch("var(--ink)")],
+      ["agent", swatch("var(--sky)")],
+      ["agent-initiated", swatch("var(--rose)")],
       ["quiet hours", swatch("var(--grey-soft)")],
     );
     if (view.now_hour !== null && view.now_hour !== undefined) {
@@ -1321,7 +1328,7 @@ function renderCalendar() {
     }
     const keys = statusKeys(statuses);
     keys.push(
-      ["reach-out", swatch("var(--rose)")],
+      ["agent-initiated", swatch("var(--rose)")],
       ["quiet hours", swatch("var(--grey-soft)")],
       ["not yet", swatch(null, { hatch: true })],
     );
@@ -1350,8 +1357,8 @@ function dayChart(view) {
       : message.role === "user" ? "you" : "her";
     const mark = el("span", `cal-mark ${kind}`);
     mark.style.top = `${(message.hour / 24) * 100}%`;
-    attachTip(mark, `${hourText(message.hour)} | ${kind === "you" ? "you wrote"
-      : kind === "her" ? "she replied" : "she reached out"}`);
+    attachTip(mark, `${hourText(message.hour)} | ${kind === "you" ? "user wrote"
+      : kind === "her" ? "agent replied" : "agent initiated"}`);
     marks.append(mark);
   }
 
@@ -1405,7 +1412,7 @@ function dayChart(view) {
   for (const reach of view.proactive) {
     const flag = el("span", `cal-flag${reach.fired ? "" : " held"}`);
     flag.style.top = `calc(${(reach.hour / 24) * 100}% - 5px)`;
-    attachTip(flag, `${reach.fired ? "reached out" : "held back"} · ` +
+    attachTip(flag, `${reach.fired ? "agent initiated" : "held back"} · ` +
       hourText(reach.hour) + (reach.reason ? `\n${reach.reason}` : "") +
       (reach.hook ? `\n${reach.hook}` : ""));
     flags.append(flag);
@@ -1475,7 +1482,7 @@ function weekChart(view) {
     if (entry) {
       column.dataset.day = entry.day;
       attachTip(column, `day ${entry.day} · ${dayLabel(entry.day)}` +
-        (entry.M === null ? "" : `\nmood M ${entry.M}`));
+        (entry.M === null ? "" : `\nscore ${entry.M}`));
       quietBandsInto(column, view.quiet_hours);
       for (const item of laidOut(entry.agenda.map((block) => ({
         ...block,
@@ -1519,7 +1526,7 @@ function weekChart(view) {
       for (const reach of entry.reach_outs) {
         const flag = el("span", `cal-flag aside${reach.fired ? "" : " held"}`);
         flag.style.top = `calc(${(reach.hour / 24) * 100}% - 5px)`;
-        attachTip(flag, `${reach.fired ? "reached out" : "held back"} · ` +
+        attachTip(flag, `${reach.fired ? "agent initiated" : "held back"} · ` +
           hourText(reach.hour));
         column.append(flag);
       }
@@ -1576,8 +1583,10 @@ function monthTitle(view) {
 /* The cycle phases in plain words, for a reader who does not know the
    engine's labels. */
 const PHASE_WORD = {
-  menstrual: "period", follicular: "follicular", ovulatory: "ovulation",
-  luteal_early: "luteal", luteal_late: "pre-period",
+  menstrual: "baseline", follicular: "ramp-up", ovulatory: "peak",
+  luteal_early: "steady", luteal_late: "wind-down",
+  baseline: "baseline", ramp_up: "ramp-up", peak: "peak", steady: "steady",
+  wind_down: "wind-down",
 };
 
 function phaseWord(label) {
@@ -1658,7 +1667,7 @@ function monthCell(cell, top, entry, current) {
     const mood = el("div", "cal-date-mood");
     const meter = el("i", "cal-date-meter");
     meter.style.setProperty("--fill", `${Math.max(0, Math.min(10, entry.M)) * 10}%`);
-    mood.append(el("span", null, `mood ${Math.round(entry.M)}`), meter);
+    mood.append(el("span", null, `score ${Math.round(entry.M)}`), meter);
     cell.append(mood);
   }
   // Her own read of the day, in her voice; the day still being lived has none.
@@ -1675,7 +1684,7 @@ function monthCell(cell, top, entry, current) {
   }
   if (entry.sent) {
     cell.append(el("div", "cal-date-line cal-date-first",
-      entry.sent === 1 ? "she wrote first" : `she wrote first ×${entry.sent}`));
+      entry.sent === 1 ? "agent initiated" : `agent initiated ×${entry.sent}`));
   }
 
   const doing = entry.agenda
@@ -1683,11 +1692,11 @@ function monthCell(cell, top, entry, current) {
     .map((item) => `· ${item.activity}${item.status === "completed" ? "" : ` (${item.status.replace("_", " ")})`}`);
   attachTip(cell, `day ${entry.day} (${dayLabel(entry.day)})` +
     (entry.phase_label ? ` · ${phaseWord(entry.phase_label)}` : "") +
-    (entry.cycle_day === null ? "" : `, cycle day ${Math.round(entry.cycle_day)}`) +
-    (entry.M === null ? "" : `\nmood ${Math.round(entry.M)}/10`) +
+    (entry.cycle_day === null ? "" : `, regime day ${Math.round(entry.cycle_day)}`) +
+    (entry.M === null ? "" : `\nscore ${Math.round(entry.M)}/10`) +
     (entry.verdict && entry.verdict.text ? `\n\n"${entry.verdict.text}"` : "") +
-    (doing.length ? `\n\nwhat she did:\n${doing.join("\n")}` : "") +
-    (entry.suppressed ? `\n\nthought about writing first ${entry.suppressed}× and didn't` : "") +
+    (doing.length ? `\n\ntasks:\n${doing.join("\n")}` : "") +
+    (entry.suppressed ? `\n\nconsidered initiating ${entry.suppressed}× and held back` : "") +
     "\n\nclick to open the day");
 }
 
@@ -1772,7 +1781,7 @@ function moodChart(view) {
   }
   const frame = panelFrame({
     yTicks: [["10", 0], ["5", 50], ["0", 100]],
-    yName: "mood",
+    yName: "score",
     xLabels,
   });
   if (!lived) {
@@ -1828,7 +1837,7 @@ function moodChart(view) {
     dot.style.left = `${x(index)}%`;
     dot.style.top = `${y(value)}%`;
     attachTip(dot, `${dayLabel(series.days[index])} · ` +
-      `${phaseWord(series.phase[index])}\nmood ${value}`);
+      `${phaseWord(series.phase[index])}\nscore ${value}`);
     frame.marks.append(dot);
   });
 
@@ -1839,15 +1848,15 @@ function moodChart(view) {
     const mark = el("span", `ev${event.fired ? "" : " held"}`);
     mark.style.left = `${at}%`;
     attachTip(mark, `${dayLabel(event.day)} · ${hourText(event.hour)} | ` +
-      `${event.fired ? "reached out" : "held back"}` +
+      `${event.fired ? "agent initiated" : "held back"}` +
       (event.reason ? `\n${event.reason}` : "") +
       (event.hook ? `\n${event.hook}` : ""));
     frame.events.append(mark);
   }
-  const keys = [["her mood", swatch("var(--peach)")]];
+  const keys = [["quality score", swatch("var(--peach)")]];
   if (lived > 1) keys.push(["trend", swatch("var(--sky)")]);
   keys.push(
-    ["reached out", swatch("var(--rose)")],
+    ["agent-initiated", swatch("var(--rose)")],
     ["held back", swatch("var(--grey-soft)", { border: "var(--grey)" })],
   );
   frame.box.append(legendKeys(keys));
@@ -1861,7 +1870,7 @@ function rhythmChart(view) {
   const { curves, current } = view.rhythm;
   const frame = panelFrame({
     yTicks: [["1", 0], ["", 50], ["0", 100]],
-    yName: "energy",
+    yName: "load",
     xLabels: [0, 6, 12, 18, 24].map((hour) => ({
       text: String(hour), at: (hour / 24) * 100,
     })),
@@ -1932,14 +1941,14 @@ function rhythmChart(view) {
     const dot = el("span", `rh-dot${event.fired ? "" : " held"}`);
     dot.style.left = `${(event.hour / 24) * 100}%`;
     dot.style.top = `${(1 - value) * 100}%`;
-    attachTip(dot, `day ${event.day} · ${hourText(event.hour)} · energy ` +
-      `${value.toFixed(2)}\n${event.fired ? "reached out" : "held back"}` +
+    attachTip(dot, `day ${event.day} · ${hourText(event.hour)} · load ` +
+      `${value.toFixed(2)}\n${event.fired ? "agent initiated" : "held back"}` +
       (event.reason ? `\n${event.reason}` : "") +
       (event.hook ? `\n${event.hook}` : ""));
     frame.marks.append(dot);
   }
   frame.box.append(legendKeys([
-    ["reached out", swatch("var(--ink)")],
+    ["agent-initiated", swatch("var(--ink)")],
     ["held back", swatch("transparent", { border: "var(--ink)", dashed: true })],
     ["quiet hours", swatch("var(--grey-soft)")],
   ]));
@@ -2016,8 +2025,8 @@ function contactChart(view) {
         const nudge = kind === 0 ? -3 : kind === 1 ? 3 : 0;
         mark.style.left = `calc(${(hour / 24) * 100}% + ${nudge}px)`;
         attachTip(mark, `${dayLabel(day)} · ${hourText(hour)} | ` +
-          `${kind === 0 ? "you wrote" : kind === 1 ? "she replied"
-            : "she reached out"}`);
+          `${kind === 0 ? "user wrote" : kind === 1 ? "agent replied"
+            : "agent initiated"}`);
         row.append(mark);
       }
     }
@@ -2028,9 +2037,9 @@ function contactChart(view) {
     ["more", swatch("var(--plum)")],
   ] : [
     ["conversation", swatch("var(--lav-soft)")],
-    ["you", swatch("var(--ink)")],
-    ["her", swatch("var(--sky)")],
-    ["reach-out", swatch("var(--rose)")],
+    ["user", swatch("var(--ink)")],
+    ["agent", swatch("var(--sky)")],
+    ["agent-initiated", swatch("var(--rose)")],
   ]));
   return frame.box;
 }
